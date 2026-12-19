@@ -1,0 +1,13 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../savoris_be"
+		},
+		{
+			"path": "../database"
+		}
+	]
+}

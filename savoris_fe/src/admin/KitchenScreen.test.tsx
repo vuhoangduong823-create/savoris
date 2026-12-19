@@ -1,0 +1,159 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { get, put, subscribeEvents } from '../api/client'
+import { KitchenScreen } from './KitchenScreen'
+
+vi.mock('../api/client', () => ({
+  ApiError: class ApiError extends Error {},
+  get: vi.fn(),
+  put: vi.fn(),
+  subscribeEvents: vi.fn(() => () => {}),
+}))
+vi.mock('../components/Toast', () => ({ useToast: () => vi.fn() }))
+vi.mock('../components/ui/Dialog', () => ({
+  promptDialog: vi.fn(async () => 'Hết nước dùng'),
+}))
+vi.mock('../auth', () => ({
+  useAuth: () => ({
+    branchId: 1,
+    branches: [{ id: 1, code: 'CN01', name: 'Hoàn Kiếm' }],
+    role: 'KITCHEN',
+    can: (p: string) => ['KITCHEN_VIEW', 'KITCHEN_WORK', 'MENU_VIEW', 'MENU_AVAILABILITY'].includes(p),
+  }),
+}))
+
+describe('KitchenScreen unified KDS station filter, issues & sold-out controls', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.includes('/queue')) return [] as never
+      return { loadPercent: 10, status: 'NORMAL' } as never
+    })
+    vi.mocked(put).mockResolvedValue({} as never)
+  })
+
+  it('defaults to ALL (no station param) and switches cleanly between Bếp and Bar', async () => {
+    render(<KitchenScreen />)
+
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/kitchen/branches/1/queue'))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Bếp' }))
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/kitchen/branches/1/queue?station=KITCHEN'))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Bar' }))
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/kitchen/branches/1/queue?station=BAR'))
+  })
+
+  it('broadcasts DISH_READY via BroadcastChannel when marking COOKING item READY and renders waitDuration cleanly', async () => {
+    const postMessage = vi.fn()
+    const close = vi.fn()
+    vi.stubGlobal('BroadcastChannel', class {
+      postMessage = postMessage
+      close = close
+    })
+    const twoHoursAgo = new Date(Date.now() - 135 * 60_000).toISOString()
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.includes('/queue')) {
+        return [{
+          itemId: 55,
+          orderId: 9,
+          orderCode: 'B1-TEST-0009',
+          orderType: 'DINE_IN',
+          tableId: 4,
+          tableName: 'B04',
+          itemName: 'Phở bò',
+          quantity: 1,
+          status: 'COOKING',
+          station: 'KITCHEN',
+          orderedAt: twoHoursAgo,
+        }] as never
+      }
+      return { loadPercent: 25, status: 'NORMAL' } as never
+    })
+
+    render(<KitchenScreen />)
+    expect(await screen.findByText(/Bàn B04/)).toBeInTheDocument()
+    expect(screen.getByText(/2g 15p/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Xong/ }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/kitchen/items/55/ready'))
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'DISH_READY',
+      itemName: 'Phở bò',
+      tableName: 'B04',
+      tableId: 4,
+    }))
+    expect(close).toHaveBeenCalled()
+  })
+
+  it('filters sold-out menu by search/station/outOfStock and blocks toggling outOfStock items', async () => {
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.includes('/queue')) return [] as never
+      if (path === '/branches/1/menu') {
+        return [
+          { menuItemId: 1, name: 'Bún chả', available: true, outOfStock: false, station: 'KITCHEN' },
+          { menuItemId: 2, name: 'Trà đào', available: false, outOfStock: false, station: 'BAR' },
+          { menuItemId: 3, name: 'Coca lon', available: false, outOfStock: true, station: 'BAR' },
+        ] as never
+      }
+      return { loadPercent: 0, status: 'NORMAL' } as never
+    })
+
+    render(<KitchenScreen />)
+    expect(await screen.findByRole('button', { name: 'Báo hết món (2)' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Báo hết món/ }))
+
+    expect(await screen.findByRole('button', { name: 'Đang hết (2)' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Coca lon/ })).toBeDisabled()
+    expect(screen.getByText(/Hết tồn kho · cần nhập kho/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Tìm món báo hết' }), { target: { value: 'trà' } })
+    expect(screen.getByRole('button', { name: /Trà đào/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Bún chả/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Trà đào/ }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/branches/1/menu/2/availability', { available: true }))
+  })
+
+  it('reloads sold-out menu automatically after reporting OUT_OF_STOCK issue or receiving SSE event', async () => {
+    let menuCalls = 0
+    const sseListeners: (() => void)[] = []
+    vi.mocked(subscribeEvents).mockImplementation((_url, cb) => {
+      sseListeners.push(cb)
+      return () => {}
+    })
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.includes('/queue')) {
+        return [{
+          itemId: 55, orderId: 9, orderCode: 'B1-0009', orderType: 'DINE_IN',
+          tableId: 4, tableName: 'B04', itemName: 'Phở bò', quantity: 1,
+          status: 'COOKING', station: 'KITCHEN', orderedAt: new Date().toISOString(),
+        }] as never
+      }
+      if (path === '/branches/1/menu') {
+        menuCalls += 1
+        return [{ menuItemId: 1, name: 'Phở bò', available: true, outOfStock: false, station: 'KITCHEN' }] as never
+      }
+      return { loadPercent: 10, status: 'NORMAL' } as never
+    })
+
+    render(<KitchenScreen />)
+    expect(await screen.findByText('Phở bò')).toBeInTheDocument()
+    await waitFor(() => expect(menuCalls).toBeGreaterThanOrEqual(1))
+    const initialCalls = menuCalls
+
+    fireEvent.click(screen.getByRole('button', { name: 'Báo sự cố Phở bò' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Thiếu nguyên liệu' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/kitchen/items/55/issue', { type: 'OUT_OF_STOCK', note: null }))
+    await waitFor(() => expect(menuCalls).toBeGreaterThan(initialCalls))
+
+    const beforeSse = menuCalls
+    sseListeners.forEach((fn) => fn())
+    await waitFor(() => expect(menuCalls).toBeGreaterThan(beforeSse))
+  })
+})
