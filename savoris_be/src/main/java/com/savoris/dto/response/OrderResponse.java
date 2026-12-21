@@ -31,6 +31,7 @@ public class OrderResponse {
     private String notes;
     private BigDecimal subtotal;
     private Integer promotionId;
+    private String promotionCode;
     private BigDecimal discountAmount;
     private Integer pointsUsed;
     private BigDecimal pointsDiscount;
@@ -68,6 +69,9 @@ public class OrderResponse {
     private String packedByName;
     private LocalDateTime packedAt;
     private LocalDateTime readyForPickupAt;
+    private Integer handedOverBy;
+    private LocalDateTime handedOverAt;
+    private LocalDateTime customerConfirmedAt;
     private String handledByName;
     private String branchCode;
     private String branchName;
@@ -118,6 +122,9 @@ public class OrderResponse {
         response.setPackedBy(entity.getPackedBy());
         response.setPackedAt(entity.getPackedAt());
         response.setReadyForPickupAt(entity.getReadyForPickupAt());
+        response.setHandedOverBy(entity.getHandedOverBy());
+        response.setHandedOverAt(entity.getHandedOverAt());
+        response.setCustomerConfirmedAt(entity.getCustomerConfirmedAt());
         response.setCancelReason(entity.getCancelReason());
         return response;
     }

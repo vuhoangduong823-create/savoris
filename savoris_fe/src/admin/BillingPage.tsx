@@ -1,23 +1,23 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Ban, Check, CheckCircle2, Copy, Download, FileSpreadsheet, Landmark, Maximize2, Package, PackageCheck, Printer, QrCode, RefreshCw, Scissors, ShoppingBag, Undo2, Wallet, X } from 'lucide-react'
-import { ApiError, get, post, postWithHeaders, put, subscribeEvents } from '../api/client'
+import { AlertTriangle, Award, Ban, Check, CheckCircle2, Copy, Download, FileSpreadsheet, Landmark, Maximize2, Printer, QrCode, RefreshCw, Scissors, Search, ShoppingBag, Ticket, Undo2, Wallet, X } from 'lucide-react'
+import { ApiError, del, get, post, postWithHeaders, put, subscribeEvents } from '../api/client'
 import { mediaUrl } from '../api/site'
-import type { OrderResponse } from '../api/types'
+import type { CustomerResponse, OrderResponse } from '../api/types'
 import type { ApprovalResponse, CashSessionResponse, InvoiceResponse, OrderVietQrResponse } from '../api/admin-types'
 import { useAuth } from '../auth'
 import { ErrorNotice } from '../components/Feedback'
 import { useToast } from '../components/Toast'
 import { confirmDialog, promptDialog } from '../components/ui/Dialog'
-import { APPROVAL_STATUS_LABEL, APPROVAL_TYPE_LABEL, PAYMENT_METHOD_LABEL, REFUND_STATUS_LABEL, ROLE_NAME, TAKEAWAY_STAGE_LABEL, approvalDone, isOwner } from '../lib/access'
+import { APPROVAL_STATUS_LABEL, PAYMENT_METHOD_LABEL, REFUND_STATUS_LABEL, ROLE_NAME, TAKEAWAY_STAGE_LABEL, approvalDone, isOwner } from '../lib/access'
 import type { RefundResponse } from '../api/admin-types'
 import { chime, unlockSound } from '../lib/chime'
 import { ITEM_STATUS_LABEL, ORDER_TYPE_LABEL } from '../lib/format'
 import { bankDisplayName } from '../lib/vietqr-banks'
-import { readDecimalInput, readIntInput } from '../lib/number-input'
+import { readIntInput } from '../lib/number-input'
 import { PageHeading, clock, dayTime, downloadCsv, downloadExcel, shiftIso, todayIso, useLiveBranch, vnd } from './shared'
 import { CounterOrderComposer } from './CounterOrderComposer'
 
-type Tab = 'till' | 'approvals' | 'invoices' | 'sessions' | 'mine'
+type Tab = 'till' | 'refunds' | 'invoices' | 'sessions'
 
 export function BillingPage({ branchId: forBranch, viewOnly: forcedView }: { branchId?: number; viewOnly?: boolean }) {
   const { can, branchId: own } = useAuth()
@@ -25,28 +25,26 @@ export function BillingPage({ branchId: forBranch, viewOnly: forcedView }: { bra
   const viewOnly = forcedView || isOwner(can)
   const cashier = !viewOnly && can('PAYMENT_TAKE')
   const decides = !viewOnly && can('APPROVAL_DECIDE')
-  const seesApprovals = can('APPROVAL_VIEW')
+  const seesRefundApprovals = can('APPROVAL_VIEW')
   const tabs: [Tab, string][] = [
     ...(cashier ? [['till', 'Chờ thanh toán'] as [Tab, string]] : []),
-    ...(seesApprovals ? [['approvals', 'Hàng chờ duyệt'] as [Tab, string]] : []),
+    ...(seesRefundApprovals ? [['refunds', 'Duyệt hoàn đơn'] as [Tab, string]] : []),
     ['invoices', 'Hóa đơn'],
     ...(can('PAYMENT_VIEW') ? [['sessions', 'Ca thu ngân'] as [Tab, string]] : []),
-    ...(cashier ? [['mine', 'Yêu cầu của tôi'] as [Tab, string]] : []),
   ]
   const [tab, setTab] = useState<Tab>(tabs[0][0])
   const activeTab = tabs.some(([k]) => k === tab) ? tab : tabs[0][0]
 
   return <div className={forBranch ? 'ad-embedded' : 'ap-page ad-billing'}>
     {!forBranch && <PageHeading kicker="SAVORIS · VẬN HÀNH" title="Thanh toán" viewOnly={viewOnly}
-      subtitle={cashier ? 'Thu tiền mặt / Thẻ / VietQR tại quầy, tạo đơn mang về, tách hóa đơn, giảm giá, hoàn tiền và chốt ca.' : decides ? 'Duyệt yêu cầu và theo dõi hóa đơn của chi nhánh.' : 'Hóa đơn đã thanh toán, ca thu ngân và đối soát.'} />}
+      subtitle={cashier ? 'Thu tiền mặt / VietQR tại quầy, tạo đơn mang về, tách hóa đơn, áp mã giảm giá và chốt ca.' : decides ? 'Duyệt hoàn đơn và theo dõi hóa đơn của chi nhánh.' : 'Hóa đơn đã thanh toán, ca thu ngân và đối soát.'} />}
     <div className="ad-tabs" role="tablist" aria-label="Thanh toán">{tabs.map(([key, label]) =>
       <button key={key} role="tab" aria-selected={activeTab === key} className={activeTab === key ? 'is-on' : ''} onClick={() => setTab(key)}>{label}</button>)}
     </div>
     {activeTab === 'till' && branchId && <Till branchId={branchId} />}
-    {activeTab === 'approvals' && <ApprovalQueue branchId={branchId} decide={decides} />}
+    {activeTab === 'refunds' && <RefundApprovalQueue branchId={branchId} decide={decides} />}
     {activeTab === 'invoices' && <Invoices branchId={branchId} canRefund={!viewOnly && can('REFUND_REQUEST')} canSettle={!viewOnly && can('PAYMENT_TAKE')} />}
     {activeTab === 'sessions' && <CashSessions branchId={branchId} canManageSession={!viewOnly && can('CASH_SESSION')} />}
-    {activeTab === 'mine' && <MyRequests />}
   </div>
 }
 
@@ -181,7 +179,6 @@ function Till({ branchId }: { branchId: number }) {
               </span>
               <b>{vnd(o.totalAmount)}</b>
               {!o.paid && o.transferClaimedAt && <i className="ad-flag is-transfer">Khách báo đã CK</i>}
-              {(o.pendingApprovals?.length ?? 0) > 0 && <i className="ad-flag">Chờ duyệt</i>}
             </button></li>)}
             {sorted.length === 0 && <li className="ad-muted">Không có hóa đơn đang mở.</li>}
           </ul>
@@ -192,7 +189,7 @@ function Till({ branchId }: { branchId: number }) {
               <Wallet size={28} />
               {session ? (
                 <>
-                  <p>Chọn một hóa đơn bên trái để <strong>thu tiền mặt / thẻ / VietQR</strong>, hoặc tạo đơn bán mang về trực tiếp tại quầy.</p>
+                  <p>Chọn một hóa đơn bên trái để <strong>thu tiền mặt / VietQR</strong>, hoặc tạo đơn bán mang về trực tiếp tại quầy.</p>
                   <button onClick={() => setComposing(true)}><ShoppingBag size={15} /> Tạo đơn mang về tại quầy</button>
                 </>
               ) : (
@@ -220,14 +217,32 @@ function newIdempotencyKey(orderId?: number) {
 
 function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order: OrderResponse; hasOpenSession: boolean; onOpenSession: () => Promise<void>; onChanged: () => Promise<void> }) {
   const toast = useToast()
-  const [percent, setPercent] = useState('')
-  const [reason, setReason] = useState('')
-  const [method, setMethod] = useState<'CASH' | 'CARD' | 'BANK_TRANSFER'>(order.payMethod === 'BANK_TRANSFER' ? 'BANK_TRANSFER' : 'CASH')
+  const [promoCode, setPromoCode] = useState(order.promotionCode ?? '')
+  const [promoBusy, setPromoBusy] = useState(false)
+  const [memberPhone, setMemberPhone] = useState('')
+  const [member, setMember] = useState<CustomerResponse | null>(null)
+  const [pointsInput, setPointsInput] = useState(order.pointsUsed ? String(order.pointsUsed) : '')
+  const [loyaltyBusy, setLoyaltyBusy] = useState(false)
+  const [method, setMethod] = useState<'CASH' | 'BANK_TRANSFER'>(order.payMethod === 'BANK_TRANSFER' ? 'BANK_TRANSFER' : 'CASH')
+  useEffect(() => { setMethod(order.payMethod === 'BANK_TRANSFER' ? 'BANK_TRANSFER' : 'CASH') }, [order.id, order.payMethod])
+  useEffect(() => { setPromoCode(order.promotionCode ?? '') }, [order.id, order.promotionCode])
+  useEffect(() => {
+    setPointsInput(order.pointsUsed ? String(order.pointsUsed) : '')
+    if (!order.customerId) {
+      setMember(null)
+      setMemberPhone('')
+      return
+    }
+    let active = true
+    void get<CustomerResponse>(`/customers/${order.customerId}`)
+      .then((c) => { if (active) setMember(c) })
+      .catch(() => { if (active) setMember(null) })
+    return () => { active = false }
+  }, [order.id, order.customerId, order.pointsUsed])
   const [splitMode, setSplitMode] = useState(false)
-  const [splitMethod2, setSplitMethod2] = useState<'CASH' | 'CARD' | 'BANK_TRANSFER'>('CARD')
+  const [splitMethod2, setSplitMethod2] = useState<'CASH' | 'BANK_TRANSFER'>('BANK_TRANSFER')
   const [splitAmount1, setSplitAmount1] = useState('')
   const [cash, setCash] = useState('')
-  const [reference, setReference] = useState('')
   const [justPaid, setJustPaid] = useState(false)
   const [payBusy, setPayBusy] = useState(false)
   const [handoverBusy, setHandoverBusy] = useState(false)
@@ -246,18 +261,20 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
   const items = (order.items ?? []).filter((i) => i.status !== 'CANCELLED')
   const splittableItems = items.filter((i) => i.status !== 'VOID_REQUESTED' && i.id != null)
   const readyItems = items.filter((i) => i.status === 'READY' && i.id != null)
-  const unfinished = items.some((i) => i.status !== 'SERVED')
+  const unfinished = items.some((i) => i.status !== 'READY' && i.status !== 'SERVED')
   const allPrepared = items.length > 0 && items.every((i) => i.status === 'READY' || i.status === 'SERVED')
   const canHandover = order.orderType !== 'DINE_IN' && order.status === 'OPEN' && readyItems.length > 0
   const isTakeaway = order.orderType === 'TAKEAWAY'
+  const isWebTakeaway = isTakeaway && order.orderSource === 'WEB_TAKEAWAY'
+  const isHandedOver = isTakeaway && order.takeawayStage === 'HANDED_OVER'
   const canCompleteTakeawayHandover = isTakeaway && order.status === 'OPEN' && allPrepared
-  const discountPending = order.pendingApprovals?.includes('DISCOUNT')
-  const canSplitBill = !paid && !discountPending
+  const voidPending = items.some((i) => i.status === 'VOID_REQUESTED')
+  const canSplitBill = !paid
     && !(order.discountAmount ?? 0) && !(order.manualDiscountAmount ?? 0) && !(order.pointsDiscount ?? 0)
     && splittableItems.length > 1
   const canCancelUnpaid = !paid && order.orderType !== 'DINE_IN'
   const total = order.totalAmount ?? 0
-  const altSplitMethods = (['CASH', 'CARD', 'BANK_TRANSFER'] as const).filter((m) => m !== method)
+  const altSplitMethods = (['CASH', 'BANK_TRANSFER'] as const).filter((m) => m !== method)
   const effectiveSplitMethod2 = splitMethod2 === method ? altSplitMethods[0] : splitMethod2
   const part1 = splitMode ? Math.max(0, Number(splitAmount1) || 0) : total
   const part2 = splitMode ? Math.max(0, total - part1) : 0
@@ -330,13 +347,68 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
     try { await call(); if (label) toast(label); await onChanged() }
     catch (e) { toast(e instanceof ApiError ? e.message : 'Không thực hiện được', true) }
   }
-  async function discount() {
+  async function applyPromo() {
+    const code = promoCode.trim().toUpperCase()
+    if (!code || promoBusy) return
+    setPromoBusy(true)
     try {
-      const result = await put<OrderResponse>(`/orders/${order.id}/discount`, { percent: Number(percent), reason })
-      toast(result.pendingApprovals?.includes('DISCOUNT') ? 'Vượt ngưỡng: đã gửi quản lý duyệt' : 'Đã giảm giá')
-      setPercent(''); setReason('')
+      const result = await put<OrderResponse>(`/orders/${order.id}/promotion`, { code })
+      setPromoCode(result.promotionCode ?? code)
+      toast(`Đã áp mã ${result.promotionCode ?? code} (−${vnd(result.discountAmount)})`)
       await onChanged()
-    } catch (e) { toast(e instanceof ApiError ? e.message : 'Không giảm giá được', true) }
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Không áp dụng được mã giảm giá', true)
+    } finally {
+      setPromoBusy(false)
+    }
+  }
+  async function removePromo() {
+    if (promoBusy) return
+    setPromoBusy(true)
+    try {
+      await del<OrderResponse>(`/orders/${order.id}/promotion`)
+      setPromoCode('')
+      toast('Đã gỡ mã giảm giá')
+      await onChanged()
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Không gỡ được mã giảm giá', true)
+    } finally {
+      setPromoBusy(false)
+    }
+  }
+  const currentPointsUsed = order.pointsUsed ?? 0
+  const memberAvailableTotal = (member?.points ?? 0) + (member && member.id === order.customerId ? currentPointsUsed : 0)
+  const maxBillPoints = Math.floor(Math.max(0, (order.subtotal ?? 0) - (order.discountAmount ?? 0)) / 1000)
+  const maxLoyaltyPoints = Math.min(memberAvailableTotal, maxBillPoints)
+
+  async function lookupMember() {
+    if (!memberPhone.trim()) return
+    setLoyaltyBusy(true)
+    try {
+      const found = await get<CustomerResponse>(`/customers/by-phone?phone=${encodeURIComponent(memberPhone.trim())}`)
+      setMember(found)
+      setPointsInput('')
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Không tìm thấy hội viên với SĐT này', true)
+    } finally {
+      setLoyaltyBusy(false)
+    }
+  }
+
+  async function applyMemberLoyalty(targetPoints?: number) {
+    if (!member || loyaltyBusy) return
+    const pts = targetPoints != null ? targetPoints : Math.max(0, Math.min(maxLoyaltyPoints, Number(pointsInput) || 0))
+    setLoyaltyBusy(true)
+    try {
+      await put<OrderResponse>(`/orders/${order.id}/loyalty`, { customerId: member.id, pointsToUse: pts })
+      setPointsInput(pts > 0 ? String(pts) : '')
+      toast(pts > 0 ? `Đã đổi ${pts} điểm (−${vnd(pts * 1000)})` : `Đã gắn hội viên ${member.fullName ?? member.phone}`)
+      await onChanged()
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : 'Không áp dụng được điểm thưởng', true)
+    } finally {
+      setLoyaltyBusy(false)
+    }
   }
   async function pay() {
     if (payBusy) return
@@ -347,15 +419,15 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
           ? {
               orderId: order.id,
               tenders: [
-                { method, amount: part1, cashReceived: method === 'CASH' ? Number(cash) : undefined, referenceCode: method !== 'CASH' ? (reference || undefined) : undefined },
-                { method: effectiveSplitMethod2, amount: part2, cashReceived: effectiveSplitMethod2 === 'CASH' ? Number(cash) : undefined, referenceCode: effectiveSplitMethod2 !== 'CASH' ? (reference || undefined) : undefined },
+                { method, amount: part1, cashReceived: method === 'CASH' ? Number(cash) : undefined },
+                { method: effectiveSplitMethod2, amount: part2, cashReceived: effectiveSplitMethod2 === 'CASH' ? Number(cash) : undefined },
               ],
             }
-          : { orderId: order.id, paymentMethod: method, cashReceived: method === 'CASH' ? Number(cash) : undefined, referenceCode: reference || undefined }
+          : { orderId: order.id, paymentMethod: method, cashReceived: method === 'CASH' ? Number(cash) : undefined }
         await postWithHeaders('/payments', body, { 'Idempotency-Key': idempotencyKey })
         setJustPaid(true)
         toast(change && change > 0 ? `Đã thu tiền · trả lại ${vnd(change)}` : 'Đã thu tiền')
-        if (!unfinished) await put(`/orders/${order.id}/complete`)
+        if (!unfinished && !isTakeaway) await put(`/orders/${order.id}/complete`)
       })
     } finally {
       setPayBusy(false)
@@ -392,7 +464,7 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
           {i.notes ? <small>{i.notes}</small> : null}</td><td>{vnd(i.amount)}</td></tr>)}
       </tbody><tfoot>
         <tr><td>Tạm tính</td><td>{vnd(order.subtotal)}</td></tr>
-        {(order.discountAmount ?? 0) > 0 && <tr><td>Mã giảm giá</td><td>−{vnd(order.discountAmount)}</td></tr>}
+        {(order.discountAmount ?? 0) > 0 && <tr><td>Mã giảm giá{order.promotionCode ? ` (${order.promotionCode})` : ''}</td><td>−{vnd(order.discountAmount)}</td></tr>}
         {(order.pointsDiscount ?? 0) > 0 && <tr><td>Điểm thưởng</td><td>−{vnd(order.pointsDiscount)}</td></tr>}
         {(order.manualDiscountAmount ?? 0) > 0 && <tr><td>Giảm {order.manualDiscountPercent}% ({order.manualDiscountReason})</td><td>−{vnd(order.manualDiscountAmount)}</td></tr>}
         {(orderExt.serviceChargeAmount ?? 0) > 0 && <tr><td>Phí dịch vụ ({orderExt.serviceChargePercent}%)</td><td>{vnd(orderExt.serviceChargeAmount)}</td></tr>}
@@ -413,6 +485,143 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
     </div>
 
     {!paid && <>
+      {order.status === 'OPEN' && (
+        <div
+          style={{
+            display: 'grid',
+            gap: 8,
+            padding: '10px 12px',
+            marginBottom: 12,
+            borderRadius: 8,
+            background: '#F8FAFC',
+            border: '1px solid #E2E8F0',
+            fontSize: 13,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Award size={15} aria-hidden="true" /> Hội viên &amp; Đổi điểm
+            </strong>
+            {member && (
+              <span style={{ color: '#475569' }}>
+                <strong>{member.fullName ?? member.phone}</strong> · khả dụng <b>{memberAvailableTotal}</b> điểm (tối đa cho hóa đơn: <b>{maxLoyaltyPoints}</b> điểm)
+              </span>
+            )}
+          </div>
+          {!member ? (
+            <div className="ad-row" style={{ gap: 8, padding: 0 }}>
+              <input
+                aria-label="SĐT hội viên đổi điểm"
+                inputMode="tel"
+                placeholder="Nhập SĐT hội viên để tích / đổi điểm…"
+                value={memberPhone}
+                onChange={(e) => setMemberPhone(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void lookupMember()}
+                style={{ flex: 1, minWidth: 180 }}
+              />
+              <button type="button" className="ap-secondary" disabled={loyaltyBusy || !memberPhone.trim()} onClick={() => void lookupMember()}>
+                <Search size={14} /> Tra hội viên
+              </button>
+            </div>
+          ) : (
+            <div className="ad-row" style={{ gap: 8, padding: 0, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                aria-label="Số điểm muốn đổi"
+                type="number"
+                min={0}
+                max={maxLoyaltyPoints}
+                placeholder="Số điểm đổi"
+                value={pointsInput}
+                onChange={(e) => setPointsInput(readIntInput(e, { max: maxLoyaltyPoints }))}
+                style={{ width: 120 }}
+              />
+              <button
+                type="button"
+                className="ap-secondary"
+                disabled={loyaltyBusy || maxLoyaltyPoints <= 0}
+                onClick={() => setPointsInput(String(maxLoyaltyPoints))}
+              >
+                Dùng tối đa ({maxLoyaltyPoints})
+              </button>
+              <button
+                type="button"
+                disabled={loyaltyBusy}
+                onClick={() => void applyMemberLoyalty()}
+              >
+                Áp dụng điểm
+              </button>
+              {currentPointsUsed > 0 && (
+                <button
+                  type="button"
+                  className="ap-secondary"
+                  disabled={loyaltyBusy}
+                  onClick={() => void applyMemberLoyalty(0)}
+                >
+                  Bỏ dùng điểm
+                </button>
+              )}
+              {!order.customerId && (
+                <button type="button" className="ap-text-button" onClick={() => { setMember(null); setPointsInput('') }}>
+                  Đổi khách
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {(order.status === 'OPEN' || order.status === 'AWAITING_PAYMENT') && (
+        <div
+          style={{
+            display: 'grid',
+            gap: 8,
+            padding: '10px 12px',
+            marginBottom: 12,
+            borderRadius: 8,
+            background: '#F8FAFC',
+            border: '1px solid #E2E8F0',
+            fontSize: 13,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Ticket size={15} aria-hidden="true" /> Mã giảm giá
+            </strong>
+            {(order.promotionId != null || (order.discountAmount ?? 0) > 0) && (
+              <span style={{ color: '#15803D', fontWeight: 500 }}>
+                Đang áp dụng{order.promotionCode ? `: ${order.promotionCode}` : ''} (−{vnd(order.discountAmount)})
+              </span>
+            )}
+          </div>
+          <div className="ad-row" style={{ gap: 8, padding: 0, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input
+              aria-label="Mã giảm giá"
+              placeholder="Nhập mã giảm giá"
+              value={promoCode}
+              disabled={promoBusy}
+              onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+              onKeyDown={(e) => e.key === 'Enter' && void applyPromo()}
+              style={{ flex: 1, minWidth: 160, textTransform: 'uppercase' }}
+            />
+            <button
+              type="button"
+              disabled={promoBusy || !promoCode.trim()}
+              onClick={() => void applyPromo()}
+            >
+              Áp dụng
+            </button>
+            {(order.promotionId != null || (order.discountAmount ?? 0) > 0) && (
+              <button
+                type="button"
+                className="ap-secondary"
+                disabled={promoBusy}
+                onClick={() => void removePromo()}
+              >
+                Bỏ mã
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {isTakeaway && (order.status === 'AWAITING_PAYMENT' || order.takeawayStage === 'PENDING') && (
         <div
           style={{
@@ -430,15 +639,28 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
           }}
         >
           <span>
-            <strong>Đơn mang về chờ tiếp nhận.</strong> Bấm <strong>Xác nhận &amp; gửi bếp</strong> để bếp chế biến ngay (khách thanh toán khi nhận món), hoặc thu tiền trước bên dưới.
+            {order.status === 'AWAITING_PAYMENT' && !paid ? (
+              <>
+                <strong>Đơn mang về chờ xác nhận chuyển khoản (VietQR).</strong>{' '}
+                {order.transferClaimedAt
+                  ? 'Khách đã báo chuyển khoản — kiểm tra tiền về tài khoản rồi bấm xác nhận bên dưới để đẩy xuống bếp.'
+                  : 'Khách chưa bấm "Tôi đã chuyển khoản" — nếu bạn đã thấy tiền về tài khoản, vẫn có thể bấm xác nhận bên dưới để chuyển trạng thái và đẩy xuống bếp ngay.'}
+              </>
+            ) : (
+              <>
+                <strong>Đơn mang về chờ tiếp nhận.</strong> Bấm <strong>Xác nhận &amp; gửi bếp</strong> để bếp chế biến ngay.
+              </>
+            )}
           </span>
           <div className="ad-row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              onClick={() => void run(`Đã xác nhận đơn ${order.code} và chuyển xuống bếp`, () => put(`/orders/${order.id}/takeaway/confirm`))}
-            >
-              <Check size={15} /> Xác nhận &amp; gửi bếp
-            </button>
+            {(order.status !== 'AWAITING_PAYMENT' || paid) && (
+              <button
+                type="button"
+                onClick={() => void run(`Đã xác nhận đơn ${order.code} và chuyển xuống bếp`, () => put(`/orders/${order.id}/takeaway/confirm`))}
+              >
+                <Check size={15} /> Xác nhận &amp; gửi bếp
+              </button>
+            )}
             <button
               type="button"
               className="ap-secondary"
@@ -457,20 +679,15 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
           </div>
         </div>
       )}
-      <div className="ad-row">
-        <label className="ad-field">Giảm thủ công (%)<span><input type="number" min={0} max={100} value={percent} onChange={(e) => setPercent(readDecimalInput(e, { max: 100 }))} placeholder="0–10% tự áp" />
-          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Lý do" />
-          <button className="ap-secondary" disabled={!percent || !reason || discountPending} onClick={() => void discount()}>Giảm</button></span></label>
-      </div>
-      {discountPending && <p className="ad-pending">Giảm giá vượt ngưỡng đang chờ quản lý duyệt: chưa thu tiền được.</p>}
+      {voidPending && <p className="ad-pending">Đơn đang có món chờ Bếp xác nhận hủy — vui lòng đợi Bếp phản hồi trước khi thu tiền.</p>}
       <div className="ad-row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
-        <div className="ad-seg" role="radiogroup" aria-label="Phương thức thanh toán">{(['CASH', 'CARD', 'BANK_TRANSFER'] as const).map((m) =>
+        <div className="ad-seg" role="radiogroup" aria-label="Phương thức thanh toán">{(['CASH', 'BANK_TRANSFER'] as const).map((m) =>
           <button key={m} role="radio" aria-checked={method === m} className={method === m ? 'is-on' : ''} onClick={() => setMethod(m)}>{PAYMENT_METHOD_LABEL[m]}</button>)}</div>
         <label className="ad-check"><input type="checkbox" checked={splitMode} onChange={(e) => { setSplitMode(e.target.checked); if (e.target.checked && !splitAmount1) setSplitAmount1(String(Math.floor(total / 2))) }} /> Chia nhiều phương thức</label>
       </div>
       {splitMode && <div className="ad-row">
         <label className="ad-field">Phần 1 ({PAYMENT_METHOD_LABEL[method]})<input type="number" min={1} max={Math.max(1, total - 1)} value={splitAmount1} onChange={(e) => setSplitAmount1(readIntInput(e, { max: Math.max(1, total - 1) }))} /></label>
-        <label className="ad-field">Phần 2 · {vnd(part2)}<select value={effectiveSplitMethod2} onChange={(e) => setSplitMethod2(e.target.value as 'CASH' | 'CARD' | 'BANK_TRANSFER')}>
+        <label className="ad-field">Phần 2 · {vnd(part2)}<select value={effectiveSplitMethod2} onChange={(e) => setSplitMethod2(e.target.value as 'CASH' | 'BANK_TRANSFER')}>
           {altSplitMethods.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABEL[m]}</option>)}
         </select></label>
       </div>}
@@ -586,8 +803,8 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
           ) : null}
         </div>
       )}
-      <div className="ad-row">
-        {cashTarget > 0 && <label className="ad-field">Khách đưa tiền mặt (cần {vnd(cashTarget)})<input type="number" min={0} value={cash} onChange={(e) => setCash(readIntInput(e))} />
+      {cashTarget > 0 && <div className="ad-row">
+        <label className="ad-field">Khách đưa tiền mặt (cần {vnd(cashTarget)})<input type="number" min={0} value={cash} onChange={(e) => setCash(readIntInput(e))} />
           <div className="ad-row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
             {cashQuickOptions.map((amt, i) => (
               <button key={amt} type="button" className="ap-secondary" onClick={() => setCash(String(amt))}>
@@ -595,9 +812,8 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
               </button>
             ))}
           </div>
-          {change != null && <small className={change < 0 ? 'ad-down' : ''}>{change < 0 ? `Còn thiếu ${vnd(-change)}` : `Trả lại ${vnd(change)}`}</small>}</label>}
-        {(method !== 'CASH' || (splitMode && effectiveSplitMethod2 !== 'CASH')) && <label className="ad-field">Mã giao dịch thẻ / VietQR (không bắt buộc)<input value={reference} onChange={(e) => setReference(e.target.value)} /></label>}
-      </div>
+          {change != null && <small className={change < 0 ? 'ad-down' : ''}>{change < 0 ? `Còn thiếu ${vnd(-change)}` : `Trả lại ${vnd(change)}`}</small>}</label>
+      </div>}
       {splitBillOpen && canSplitBill && (
         <fieldset className="ad-field" style={{ marginBottom: 10 }}>
           <legend>Chọn món tách sang hóa đơn mới</legend>
@@ -640,7 +856,11 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
         </div>
       )}
       <div className="ad-actions">
-        <button disabled={!hasOpenSession || payBusy || discountPending || !splitValid || (cashTarget > 0 && (change == null || change < 0))} onClick={() => void pay()}>Thu {vnd(order.totalAmount)}</button>
+        <button disabled={!hasOpenSession || payBusy || voidPending || !splitValid || (cashTarget > 0 && (change == null || change < 0))} onClick={() => void pay()}>
+          {order.status === 'AWAITING_PAYMENT' && method === 'BANK_TRANSFER' && !splitMode
+            ? `Xác nhận đã chuyển khoản · ${vnd(order.totalAmount)}`
+            : `Thu ${vnd(order.totalAmount)}`}
+        </button>
         {canSplitBill && <button type="button" className="ap-secondary" onClick={() => setSplitBillOpen((v) => !v)}><Scissors size={15} /> Tách hóa đơn</button>}
         <button type="button" className="ap-secondary" onClick={() => window.print()}><Printer size={15} /> In hóa đơn</button>
         {canCancelUnpaid && <button type="button" className="ap-secondary" onClick={async () => {
@@ -650,25 +870,24 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
       </div>
     </>}
     {paid && <div className="ad-actions" style={{ flexWrap: 'wrap' }}>
-      <p>Đã thu tiền.{canCompleteTakeawayHandover
-        ? ' Món mang về đã xong — bấm Bàn giao & Hoàn tất đơn khi giao khách.'
-        : unfinished
-          ? (canHandover ? ' Đã có món xong — có thể giao trước phần đã ra.' : ' Còn món chưa ra: hoàn tất khi bếp làm xong và bàn giao đủ món.')
-          : ' Tất cả món đã giao, sẵn sàng hoàn tất.'}</p>
-      {canCompleteTakeawayHandover && order.takeawayStage !== 'PACKING' && order.takeawayStage !== 'READY_FOR_PICKUP' && (
-        <button type="button" className="ap-secondary" onClick={() => void run('Đã chuyển sang Đang đóng gói', () => put(`/orders/${order.id}/takeaway/pack`))}>
-          <Package size={15} /> Đóng gói
-        </button>
-      )}
-      {canCompleteTakeawayHandover && order.takeawayStage !== 'READY_FOR_PICKUP' && (
-        <button type="button" className="ap-secondary" onClick={() => void run('Đơn đã sẵn sàng nhận món', () => put(`/orders/${order.id}/takeaway/ready`))}>
-          <PackageCheck size={15} /> Sẵn sàng nhận
-        </button>
-      )}
+      <p>Đã thu tiền.{isHandedOver
+        ? ` Đã bàn giao${order.handedOverAt ? ` lúc ${new Intl.DateTimeFormat('vi-VN', { timeStyle: 'short' }).format(new Date(order.handedOverAt))}` : ''} — đang chờ khách xác nhận đã nhận hàng (tự hoàn tất sau 2 giờ).`
+        : canCompleteTakeawayHandover
+          ? (isWebTakeaway
+            ? ' Món mang về đã xong — bấm Bàn giao để chuyển trạng thái chờ khách xác nhận nhận hàng.'
+            : ' Món mang về đã xong — bấm Bàn giao & Hoàn tất đơn khi giao khách.')
+          : unfinished
+            ? (canHandover ? ' Đã có món xong — có thể giao trước phần đã ra.' : ' Còn món chưa ra: hoàn tất khi bếp làm xong và bàn giao đủ món.')
+            : ' Tất cả món đã giao, sẵn sàng hoàn tất.'}</p>
       {canHandover && !canCompleteTakeawayHandover && (
         <button disabled={handoverBusy} onClick={() => void handoverReadyItems()}>Đã giao món cho khách ({readyItems.length})</button>
       )}
-      {canCompleteTakeawayHandover && (
+      {canCompleteTakeawayHandover && isWebTakeaway && !isHandedOver && (
+        <button onClick={() => void run('Đã bàn giao đơn mang về · chờ khách xác nhận', () => put(`/orders/${order.id}/takeaway/dispatch`))}>
+          <Check size={15} /> Bàn giao · Chờ khách xác nhận
+        </button>
+      )}
+      {canCompleteTakeawayHandover && !isWebTakeaway && !isHandedOver && (
         <button onClick={() => void run('Đã bàn giao & hoàn tất đơn mang về', () => put(`/orders/${order.id}/takeaway/handover`))}>
           <Check size={15} /> Bàn giao &amp; Hoàn tất đơn
         </button>
@@ -723,9 +942,9 @@ function BillDetail({ order, hasOpenSession, onOpenSession, onChanged }: { order
   </section>
 }
 
-// ── Approvals ─────────────────────────────────────────────────────────────────────────────────────────
+// ── Refund Approvals (manager confirms refund requests) ──────────────────────────────────────────────
 
-function ApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolean }) {
+function RefundApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolean }) {
   const { branches } = useAuth()
   const toast = useToast()
   const [rows, setRows] = useState<ApprovalResponse[]>([])
@@ -737,8 +956,10 @@ function ApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolea
     try {
       const q = new URLSearchParams({ status: history ? 'ALL' : 'PENDING', days: '7' })
       if (branchId) q.set('branchId', String(branchId))
-      setRows(await get<ApprovalResponse[]>(`/approvals?${q}`)); setError('')
-    } catch (e) { setError(e instanceof ApiError ? e.message : 'Không tải được hàng chờ duyệt') }
+      const all = await get<ApprovalResponse[]>(`/approvals?${q}`)
+      setRows((Array.isArray(all) ? all : []).filter((r) => r.type === 'REFUND'))
+      setError('')
+    } catch (e) { setError(e instanceof ApiError ? e.message : 'Không tải được danh sách duyệt hoàn đơn') }
   }, [branchId, history])
   useEffect(() => { void load() }, [load])
   useLiveBranch(branchId, () => { void load() })
@@ -755,7 +976,7 @@ function ApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolea
       if (res?.status === 'FAILED') {
         toast(`Đã duyệt nhưng không thực hiện được: ${res.executionResult ?? ''}`, true)
       } else {
-        toast(res?.executionResult || 'Đã duyệt')
+        toast(res?.executionResult || 'Đã duyệt hoàn đơn')
       }
       await load()
     }
@@ -764,16 +985,16 @@ function ApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolea
   }
   async function reject(r: ApprovalResponse) {
     if (busyId != null) return
-    const note = await promptDialog({ title: 'Từ chối yêu cầu', label: 'Lý do từ chối', confirmLabel: 'Từ chối', minLength: 2 })
+    const note = await promptDialog({ title: 'Từ chối hoàn đơn', label: 'Lý do từ chối', confirmLabel: 'Từ chối', minLength: 2 })
     if (!note) return
     setBusyId(r.id)
-    try { await put(`/approvals/${r.id}/reject`, { note }); toast('Đã từ chối'); await load() }
+    try { await put(`/approvals/${r.id}/reject`, { note }); toast('Đã từ chối hoàn đơn'); await load() }
     catch (e) { toast(e instanceof ApiError ? e.message : 'Không từ chối được', true) }
     finally { setBusyId(null) }
   }
 
   return <section className="ad-panel">
-    <div className="ad-panel-head"><h2>{history ? 'Yêu cầu 7 ngày qua' : 'Đang chờ duyệt'}</h2>
+    <div className="ad-panel-head"><h2>{history ? 'Yêu cầu hoàn đơn 7 ngày qua' : 'Hoàn đơn chờ quản lý xác nhận'}</h2>
       <label className="ad-check"><input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} /> Xem cả đã xử lý</label></div>
     {error && <ErrorNotice message={error} onRetry={() => void load()} />}
     <ul className="ad-approvals">{rows.map((r) => {
@@ -782,34 +1003,19 @@ function ApprovalQueue({ branchId, decide }: { branchId?: number; decide: boolea
       <div className="ad-approval-main">
         <strong>
           {!branchId && <span className="ad-branch-pill" style={{ marginRight: 6 }}>{b ? `${b.code} · ${b.name}` : `CN #${r.branchId}`}</span>}
-          {APPROVAL_TYPE_LABEL[r.type]}{r.type === 'DISCOUNT' ? ` ${r.discountPercent}%` : ''}
+          Hoàn đơn · {r.orderCode}{r.amount != null ? ` · ${vnd(r.amount)}` : ''}
         </strong>
-        <span>{r.tableName ? `Bàn ${r.tableName} · ` : ''}{r.orderCode}{r.itemName ? ` · ${r.quantity} × ${r.itemName}` : ''}{r.amount != null ? ` · ${vnd(r.amount)}` : ''}</span>
         <span>Lý do: {r.reason}</span>
         <small>{r.requestedByName} ({ROLE_NAME[r.requestedByRole ?? ''] ?? r.requestedByRole}) · {dayTime(r.requestedAt)}
           {r.executionResult && <small className={r.status === 'FAILED' ? 'ad-down' : 'ad-muted'}> · {r.executionResult}</small>}
           {r.status !== 'PENDING' && ` · ${APPROVAL_STATUS_LABEL[r.status]} bởi ${r.decidedByName ?? ''} ${dayTime(r.decidedAt)}${r.decisionNote ? ` · ${r.decisionNote}` : ''}`}</small>
       </div>
       {r.status === 'PENDING' && decide
-        ? <div className="ad-approval-actions"><button disabled={busyId === r.id} onClick={() => void approve(r)}><Check size={16} /> Duyệt</button><button className="ap-secondary" disabled={busyId === r.id} onClick={() => void reject(r)}><X size={16} /> Từ chối</button></div>
+        ? <div className="ad-approval-actions"><button disabled={busyId === r.id} onClick={() => void approve(r)}><Check size={16} /> Duyệt hoàn đơn</button><button className="ap-secondary" disabled={busyId === r.id} onClick={() => void reject(r)}><X size={16} /> Từ chối</button></div>
         : <span className={`ap-status ${approvalDone(r.status) ? 'active' : r.status === 'PENDING' ? 'pending' : ''}`}>{APPROVAL_STATUS_LABEL[r.status]}</span>}
     </li>})}
-      {rows.length === 0 && <li className="ad-muted">{history ? 'Chưa có yêu cầu nào.' : 'Không có yêu cầu chờ duyệt.'}</li>}</ul>
+      {rows.length === 0 && <li className="ad-muted">{history ? 'Chưa có yêu cầu hoàn đơn nào.' : 'Không có yêu cầu hoàn đơn chờ duyệt.'}</li>}</ul>
   </section>
-}
-
-function MyRequests() {
-  const [rows, setRows] = useState<ApprovalResponse[]>([])
-  const load = useCallback(async () => { try { setRows(await get<ApprovalResponse[]>('/approvals/mine?days=7')) } catch { setRows([]) } }, [])
-  const { branchId } = useAuth()
-  useEffect(() => { void load() }, [load])
-  useLiveBranch(branchId, () => { void load() })
-  return <section className="ad-panel"><h2>Yêu cầu của tôi (7 ngày)</h2>
-    <ul className="ad-approvals">{rows.map((r) => <li key={r.id} className={`is-${r.status.toLowerCase()}`}>
-      <div className="ad-approval-main"><strong>{APPROVAL_TYPE_LABEL[r.type]}{r.type === 'DISCOUNT' ? ` ${r.discountPercent}%` : ''} · {r.orderCode}</strong>
-        <span>{r.reason}</span><small>{dayTime(r.requestedAt)}{r.decisionNote ? ` · ${r.decisionNote}` : ''}</small></div>
-      <span className={`ap-status ${approvalDone(r.status) ? 'active' : r.status === 'PENDING' ? 'pending' : ''}`}>{APPROVAL_STATUS_LABEL[r.status]}</span>
-    </li>)}{rows.length === 0 && <li className="ad-muted">Chưa có yêu cầu.</li>}</ul></section>
 }
 
 // ── Invoices and till sessions ────────────────────────────────────────────────────────────────────────

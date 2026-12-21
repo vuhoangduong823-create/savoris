@@ -21,7 +21,7 @@ import {
   placeCustomerTakeawayOrder,
   type CustomerSession,
 } from '../api/customer-client'
-import { branchLabel, formatBranchAddress, resolvePublicBranches } from '../api/site'
+import { branchLabel, formatBranchAddress, mediaUrl, resolvePublicBranches } from '../api/site'
 import type {
   BranchMenuItemResponse,
   GuestTableResponse,
@@ -36,6 +36,7 @@ import '../components/site/takeaway-site.css'
 import { findWebsiteBranch } from '../content/website'
 import { cloudinaryDeliveryUrl } from '../lib/cloudinary'
 import { money } from '../lib/format'
+import { formatGuestOrderItems, saveGuestOrder, useGuestHistory } from '../lib/guest-history'
 import { applySeo } from '../lib/seo'
 import {
   addItemToCart,
@@ -68,6 +69,15 @@ function toLocalDateTimeInput(iso?: string | null): string {
   if (Number.isNaN(d.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function TakeawayMenuPhoto({ src, name }: { src?: string | null; name?: string }) {
+  const thumb = src ? mediaUrl(cloudinaryDeliveryUrl(src, 'f_auto,q_auto,w_480')) : undefined
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (thumb && failedSrc !== thumb) {
+    return <img src={thumb} alt={name ?? ''} loading="lazy" onError={() => setFailedSrc(thumb)} />
+  }
+  return <div className="svt-menu-placeholder">{(name ?? 'S').charAt(0)}</div>
 }
 
 export function Takeaway() {
@@ -141,9 +151,10 @@ export function Takeaway() {
               <p>Chọn chi nhánh nhận món, điều chỉnh giỏ hàng và đặt giờ đến lấy — không phụ thu giao hàng.</p>
             </div>
             <div className="svt-hero-actions">
-              <Link to="/thuc-don" className="svt-btn svt-btn--outline">
+              <Link to="/#chi-nhanh" className="svt-btn svt-btn--outline">
                 <ArrowLeft size={14} /> Xem thực đơn chuỗi
               </Link>
+              <GuestHistoryTakeawayButton />
               {activeBranch && (
                 <button type="button" className="svt-btn svt-btn--outline" onClick={() => setPickingBranch((v) => !v)}>
                   <MapPin size={14} /> Đổi chi nhánh
@@ -170,10 +181,12 @@ export function Takeaway() {
                   >
                     <strong>{branchLabel(b)}</strong>
                     <small>{formatBranchAddress(b.address, b.city)}</small>
-                    <small className={b.acceptingTakeaway === false ? 'svt-branch-status is-closed' : 'svt-branch-status'}>
-                      {b.acceptingTakeaway === false
-                        ? 'Tạm ngưng nhận đơn mang về'
-                        : `Đang mở nhận mang về${b.estimatedWaitMinutes ? ` · chờ ~${b.estimatedWaitMinutes} phút` : ''}`}
+                    <small className={!b.transferAvailable || b.acceptingTakeaway === false ? 'svt-branch-status is-closed' : 'svt-branch-status'}>
+                      {!b.transferAvailable
+                        ? 'Tạm khóa mang về online (chưa cấu hình chuyển khoản)'
+                        : b.acceptingTakeaway === false
+                          ? 'Tạm ngưng nhận đơn mang về'
+                          : `Đang mở nhận mang về${b.estimatedWaitMinutes ? ` · chờ ~${b.estimatedWaitMinutes} phút` : ''}`}
                     </small>
                   </button>
                 ))}
@@ -192,6 +205,18 @@ export function Takeaway() {
       </main>
       <WebsiteFooter />
     </div>
+  )
+}
+
+function GuestHistoryTakeawayButton() {
+  const [customerSession, setCustomerSession] = useState<CustomerSession | null>(getCustomerSession)
+  const guestHistory = useGuestHistory()
+  useEffect(() => onCustomerSessionChange(setCustomerSession), [])
+  if (customerSession || guestHistory.totalCount === 0) return null
+  return (
+    <Link to="/tai-khoan#lich-su-thiet-bi" className="svt-btn svt-btn--outline">
+      <ShoppingBag size={14} /> Lịch sử đã đặt ({guestHistory.totalCount})
+    </Link>
   )
 }
 
@@ -219,7 +244,7 @@ function TakeawayWorkspace({
 
   const [guestName, setGuestName] = useState(() => customerSession?.customer.fullName ?? '')
   const [guestPhone, setGuestPhone] = useState(() => customerSession?.customer.phone ?? '')
-  const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER'>(branch.transferAvailable ? 'BANK_TRANSFER' : 'CASH')
+  const payMethod = 'BANK_TRANSFER' as const
   const [pointsInput, setPointsInput] = useState('')
 
   const [promoInput, setPromoInput] = useState(cart.promotionCode)
@@ -242,10 +267,6 @@ function TakeawayWorkspace({
       setGuestPhone((prev) => prev || customerSession.customer.phone || '')
     }
   }, [customerSession?.customer.id])
-
-  useEffect(() => {
-    setPayMethod(branch.transferAvailable ? 'BANK_TRANSFER' : 'CASH')
-  }, [branch.id, branch.transferAvailable])
 
   const lastMenuSyncRef = useRef<string>('')
   const menuFingerprint = useMemo(() => {
@@ -498,6 +519,10 @@ function TakeawayWorkspace({
       setSubmitError('Vui lòng nhập họ và tên người nhận món.')
       return
     }
+    if (!branch.transferAvailable) {
+      setSubmitError('Chi nhánh này chưa cấu hình tài khoản chuyển khoản riêng (VietQR), hiện tạm khóa đặt mang về trực tuyến.')
+      return
+    }
     if (pickupEstimate && !pickupEstimate.canAccept) {
       setSubmitError(pickupEstimate.message || 'Chi nhánh hiện tạm ngưng nhận đơn mang về.')
       return
@@ -536,6 +561,16 @@ function TakeawayWorkspace({
       if (customerSession && safePoints > 0) {
         void fetchCustomerMe().catch(() => null)
       }
+      if (!customerSession) {
+        const summary = formatGuestOrderItems(
+          validItems.map((i) => ({ menuItemName: i.name, quantity: i.quantity })),
+        )
+        saveGuestOrder(created, {
+          branchName: branchLabel(branch),
+          itemSummary: summary.summary,
+          itemCount: summary.count,
+        })
+      }
       clearTakeawayCart(true)
       navigate(`/don-mang-ve/${created.token}`)
     } catch (err) {
@@ -563,7 +598,12 @@ function TakeawayWorkspace({
         )}
       </div>
 
-      {branch.acceptingTakeaway === false && (
+      {!branch.transferAvailable ? (
+        <div className="svt-status-pill svt-status-pill--bad" style={{ marginBottom: 14 }}>
+          <AlertCircle size={15} />
+          <span>Chi nhánh này chưa cấu hình tài khoản chuyển khoản riêng (VietQR), hiện tạm khóa đặt mang về trực tuyến. Vui lòng chọn chi nhánh khác.</span>
+        </div>
+      ) : branch.acceptingTakeaway === false && (
         <div className="svt-status-pill svt-status-pill--bad" style={{ marginBottom: 14 }}>
           <AlertCircle size={15} />
           <span>Chi nhánh này hiện tạm ngưng nhận đơn mang về trực tuyến hoặc bếp đang quá tải. Bạn có thể chọn chi nhánh khác.</span>
@@ -611,17 +651,10 @@ function TakeawayWorkspace({
               {filteredMenu.map((m) => {
                 const inCart = cart.items.find((x) => x.menuItemId === m.menuItemId)
                 const soldOut = m.available === false || Boolean(m.outOfStock)
-                const thumb = m.imageUrl ? cloudinaryDeliveryUrl(m.imageUrl, 'f_auto,q_auto,w_480') : undefined
                 return (
                   <article key={m.menuItemId} className={`svt-menu-card${soldOut ? ' is-out' : ''}`}>
                     <div className="svt-menu-photo">
-                      {thumb ? (
-                        <img src={thumb} alt={m.name ?? ''} loading="lazy" />
-                      ) : (
-                        <div className="svt-menu-placeholder">
-                          {(m.name ?? 'S').charAt(0)}
-                        </div>
-                      )}
+                      <TakeawayMenuPhoto src={m.imageUrl} name={m.name} />
                       {soldOut && <span className="svm-soldout">Tạm hết</span>}
                     </div>
                     <div className="svt-menu-body">
@@ -786,7 +819,7 @@ function TakeawayWorkspace({
                   </div>
 
                   <div className="svt-field">
-                    <label htmlFor="svt-promo-code">Mã giảm giá (Voucher)</label>
+                    <label htmlFor="svt-promo-code">Mã giảm giá</label>
                     <div className="svt-promo-row">
                       <input
                         id="svt-promo-code"
@@ -837,12 +870,12 @@ function TakeawayWorkspace({
                   <div className="svt-field-grid">
                     <div className="svt-field">
                       <label htmlFor="svt-guest-name">Họ và tên người nhận</label>
-                      <input id="svt-guest-name" className="svt-input" required maxLength={100} autoComplete="name" placeholder="Nguyễn Văn A" value={guestName} onChange={(e) => setGuestName(e.target.value)} />
+                      <input id="svt-guest-name" className="svt-input" required maxLength={100} autoComplete="name" placeholder="Nhập họ và tên" value={guestName} onChange={(e) => setGuestName(e.target.value)} />
                     </div>
 
                     <div className="svt-field">
                       <label htmlFor="svt-guest-phone">Số điện thoại liên hệ</label>
-                      <input id="svt-guest-phone" className="svt-input" type="tel" required maxLength={15} inputMode="tel" autoComplete="tel" placeholder="0912345678" value={guestPhone} onChange={(e) => setGuestPhone(e.target.value)} />
+                      <input id="svt-guest-phone" className="svt-input" type="tel" required maxLength={15} inputMode="tel" autoComplete="tel" placeholder="Nhập số điện thoại" value={guestPhone} onChange={(e) => setGuestPhone(e.target.value)} />
                     </div>
                   </div>
 
@@ -905,46 +938,35 @@ function TakeawayWorkspace({
                       id="svt-order-note"
                       className="svt-input"
                       maxLength={500}
-                      placeholder="Cần thêm đũa/thìa, đóng hộp riêng từng món…"
+                      placeholder="Địa chỉ giao (nếu nhờ quán gọi ship), thêm đũa/thìa, đóng hộp riêng..."
                       value={cart.orderNote}
                       onChange={(e) => setCartMeta({ orderNote: e.target.value })}
                     />
                   </div>
                 </div>
 
-                {/* 4. Payment method */}
+                {/* 4. Payment method (prepaid online transfer only) */}
                 <div className="svt-section">
                   <fieldset className="svt-pay-fieldset">
                     <legend>Phương thức thanh toán</legend>
-                    <label className={`svt-pay-option${payMethod === 'CASH' ? ' is-on' : ''}`}>
-                      <input
-                        type="radio"
-                        className="svt-sr-radio"
-                        name="payMethod"
-                        value="CASH"
-                        checked={payMethod === 'CASH'}
-                        onChange={() => setPayMethod('CASH')}
-                      />
-                      <span className="svt-radio-dot" aria-hidden="true" />
-                      <span className="svt-pay-copy">
-                        <strong>Thanh toán tại quầy (Tiền mặt / Thẻ)</strong>
-                        <span>Đặt trước trực tuyến, thanh toán khi đến chi nhánh nhận món</span>
-                      </span>
-                    </label>
-                    <label className={`svt-pay-option${payMethod === 'BANK_TRANSFER' ? ' is-on' : ''}${branch.transferAvailable ? '' : ' is-off'}`}>
+                    <label className={`svt-pay-option${branch.transferAvailable ? ' is-on' : ' is-off'}`}>
                       <input
                         type="radio"
                         className="svt-sr-radio"
                         name="payMethod"
                         value="BANK_TRANSFER"
                         disabled={!branch.transferAvailable}
-                        checked={payMethod === 'BANK_TRANSFER'}
-                        onChange={() => setPayMethod('BANK_TRANSFER')}
+                        checked={Boolean(branch.transferAvailable)}
+                        readOnly
                       />
                       <span className="svt-radio-dot" aria-hidden="true" />
                       <span className="svt-pay-copy">
                         <strong>Chuyển khoản trực tuyến (VietQR)</strong>
-                        <span>{branch.transferAvailable ? 'Quét mã VietQR theo đúng mã đơn sau khi xác nhận đặt' : 'Chi nhánh chưa bật tài khoản chuyển khoản'}</span>
+                        <span>
+                          {branch.transferAvailable
+                            ? 'Bắt buộc chuyển khoản trước — bếp chỉ bắt đầu chuẩn bị món sau khi thu ngân / SePay xác nhận tiền về'
+                            : 'Chi nhánh chưa cấu hình tài khoản chuyển khoản riêng — tạm khóa đặt mang về online'}
+                        </span>
                       </span>
                     </label>
                   </fieldset>
@@ -976,6 +998,7 @@ function TakeawayWorkspace({
                     sending ||
                     validItems.length === 0 ||
                     totals.hasUnavailable ||
+                    !branch.transferAvailable ||
                     branch.acceptingTakeaway === false ||
                     (pickupEstimate !== null && !pickupEstimate.canAccept)
                   }

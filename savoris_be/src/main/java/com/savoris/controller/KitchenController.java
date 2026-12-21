@@ -27,6 +27,7 @@ import java.util.List;
 public class KitchenController {
 
     private final KitchenService kitchenService;
+    private final com.savoris.service.OrderService orderService;
     private final LiveEvents liveEvents;
     private final BranchAccessGuard branchAccessGuard;
 
@@ -41,11 +42,12 @@ public class KitchenController {
 
     @GetMapping("/branches/{branchId}/queue")
     @PreAuthorize(Can.KITCHEN_VIEW)
-    @Operation(summary = "Hàng đợi bếp", description = "Các món chờ nấu, đang nấu, đã xong chờ bưng; món gọi trước đứng trước")
+    @Operation(summary = "Hàng đợi bếp", description = "Các món chờ nấu, đang nấu, đã xong chờ bưng; truyền includeCancelled=true để kèm các món vừa bị hủy")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<List<KitchenTicketResponse>> getQueue(@CurrentUser Integer staffId, @PathVariable Integer branchId,
-                                                                @RequestParam(required = false) com.savoris.constant.KitchenStation station) {
-        return ResponseEntity.ok(kitchenService.getQueue(staffId, branchId, station));
+                                                                @RequestParam(required = false) com.savoris.constant.KitchenStation station,
+                                                                @RequestParam(defaultValue = "false") boolean includeCancelled) {
+        return ResponseEntity.ok(kitchenService.getQueue(staffId, branchId, station, includeCancelled));
     }
 
     @GetMapping("/branches/{branchId}/load")
@@ -87,10 +89,22 @@ public class KitchenController {
 
     @PutMapping("/items/{itemId}/ready")
     @PreAuthorize(Can.KITCHEN_WORK)
-    @Operation(summary = "Món đã xong", description = "COOKING → READY")
+    @Operation(summary = "Ra món (đã xong)", description = "PENDING hoặc COOKING → READY (ra món trực tiếp không cần bấm nhận)")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<KitchenTicketResponse> markReady(@CurrentUser Integer staffId, @PathVariable Integer itemId) {
         return ResponseEntity.ok(kitchenService.markReady(staffId, itemId));
+    }
+
+    public record VoidDecisionRequest(boolean approve, @jakarta.validation.constraints.Size(max = 255) String reason) {
+    }
+
+    @PutMapping("/items/{itemId}/void-decision")
+    @PreAuthorize(Can.KITCHEN_WORK)
+    @Operation(summary = "Bếp xác nhận hoặc từ chối hủy món", description = "Xác nhận hủy (VOID_REQUESTED → CANCELLED, trừ tiền hóa đơn) hoặc từ chối kèm lý do (quay lại hàng đợi bếp) và bắn thông báo realtime về POS")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<KitchenTicketResponse> decideVoid(@CurrentUser Integer staffId, @PathVariable Integer itemId,
+                                                            @jakarta.validation.Valid @RequestBody VoidDecisionRequest request) {
+        return ResponseEntity.ok(orderService.decideKitchenVoid(staffId, itemId, request.approve(), request.reason()));
     }
 
     @PutMapping("/items/{itemId}/served")

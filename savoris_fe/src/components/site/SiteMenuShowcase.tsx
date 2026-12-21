@@ -2,9 +2,11 @@ import { CheckCircle2, ChevronLeft, ChevronRight, Plus, ShoppingBag, Star, Trash
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, get } from '../../api/client'
+import { mediaUrl } from '../../api/site'
 import {
   deleteDishReview,
   fetchDishReviews,
+  fetchEligibleReviewDishIds,
   fetchReviewSummary,
   getCustomerSession,
   onCustomerSessionChange,
@@ -50,7 +52,7 @@ async function loadMenu(branch?: WebsiteBranch): Promise<Omit<MenuState, 'status
   }
 }
 
-const photo = (src?: string, width = 900) => (src ? cloudinaryDeliveryUrl(src, `f_auto,q_auto,w_${width}`) : undefined)
+const photo = (src?: string, width = 900) => (src ? mediaUrl(cloudinaryDeliveryUrl(src, `f_auto,q_auto,w_${width}`)) : undefined)
 
 // The dish the category opens with: the priciest one that is available and has a photo
 function pickFeature(dishes: MenuDish[]) {
@@ -59,8 +61,10 @@ function pickFeature(dishes: MenuDish[]) {
 }
 
 function DishTile({ dish, feature, rating, onOpen }: { dish: MenuDish; feature?: boolean; rating?: DishRatingSummary; onOpen: (dish: MenuDish) => void }) {
+  const imgSrc = photo(dish.imageUrl, feature ? 1200 : 700)
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
   return <button type="button" className={`svm-tile${feature ? ' svm-tile--feature' : ''}${dish.available ? '' : ' svm-tile--out'}`} onClick={() => onOpen(dish)} aria-label={`${dish.name}, ${money(dish.price)}. Xem chi tiết`}>
-    {dish.imageUrl ? <img src={photo(dish.imageUrl, feature ? 1200 : 700)} alt="" loading="lazy" decoding="async"/> : <span className="svm-tile-empty" aria-hidden="true">{dish.name.charAt(0)}</span>}
+    {imgSrc && failedSrc !== imgSrc ? <img src={imgSrc} alt="" loading="lazy" decoding="async" onError={() => setFailedSrc(imgSrc)}/> : <span className="svm-tile-empty" aria-hidden="true">{dish.name.charAt(0)}</span>}
     <span className="svm-tile-shade" aria-hidden="true"/>
     {feature && <span className="svm-badge" aria-hidden="true"><span>Món ưa<br/>chuộng</span></span>}
     {!dish.available && <span className="svm-soldout">Tạm hết</span>}
@@ -123,12 +127,14 @@ function CategorySection({ category, dishes, ratings, index, total, onOpen }: { 
 function DishDialog({ dish, categoryName, branch, onClose, onOrderTakeaway, onReviewsChanged }: { dish: MenuDish | null; categoryName?: string; branch?: WebsiteBranch; onClose: () => void; onOrderTakeaway: (dish: MenuDish, categoryName?: string) => void; onReviewsChanged: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [customerSession, setCustomerSession] = useState<CustomerSession | null>(getCustomerSession)
+  const [eligibleDishIds, setEligibleDishIds] = useState<number[] | null>(null)
   const [feed, setFeed] = useState<DishReviewFeed | null>(null)
   const [rating, setRating] = useState(5)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+  const [failedDialogImg, setFailedDialogImg] = useState<string | null>(null)
 
   useEffect(() => onCustomerSessionChange(setCustomerSession), [])
 
@@ -161,7 +167,15 @@ function DishDialog({ dish, categoryName, branch, onClose, onOrderTakeaway, onRe
     setConfirmDeleteId(null)
     if (!dish) { setFeed(null); return }
     void loadFeed(dish.id)
-  }, [dish, loadFeed])
+    if (customerSession) {
+      let active = true
+      void fetchEligibleReviewDishIds()
+        .then((ids) => { if (active) setEligibleDishIds(Array.isArray(ids) ? ids : []) })
+        .catch(() => { if (active) setEligibleDishIds([]) })
+      return () => { active = false }
+    }
+    setEligibleDishIds(null)
+  }, [dish, customerSession, loadFeed])
 
   async function handleReviewSubmit(e: FormEvent) {
     e.preventDefault()
@@ -195,10 +209,11 @@ function DishDialog({ dish, categoryName, branch, onClose, onOrderTakeaway, onRe
     }
   }
 
+  const dialogPhotoSrc = dish ? photo(dish.imageUrl, 1400) : undefined
   return <dialog ref={dialog} className="svm-dialog" aria-label={dish?.name ?? 'Chi tiết món'} onClose={onClose} onClick={event => { if (event.target === event.currentTarget) onClose() }}>
     {dish && <div className="svm-dialog-card">
       <button type="button" className="svm-dialog-close" onClick={onClose} aria-label="Đóng"><X size={22}/></button>
-      <div className="svm-dialog-photo">{dish.imageUrl ? <img src={photo(dish.imageUrl, 1400)} alt={dish.name}/> : <span className="svm-tile-empty">{dish.name.charAt(0)}</span>}</div>
+      <div className="svm-dialog-photo">{dialogPhotoSrc && failedDialogImg !== dialogPhotoSrc ? <img src={dialogPhotoSrc} alt={dish.name} onError={() => setFailedDialogImg(dialogPhotoSrc)}/> : <span className="svm-tile-empty">{dish.name.charAt(0)}</span>}</div>
       <div className="svm-dialog-copy">
         {categoryName && <span className="sv-eyebrow">{categoryName.toUpperCase()}</span>}
         <h3>{dish.name}</h3>
@@ -229,6 +244,7 @@ function DishDialog({ dish, categoryName, branch, onClose, onOrderTakeaway, onRe
           </div>
 
           {customerSession ? (
+            (eligibleDishIds === null || eligibleDishIds.includes(dish.id) || Boolean(feed?.reviews.some((r) => r.customerId === customerSession.customer.id))) ? (
             <form className="svm-review-form" onSubmit={handleReviewSubmit}>
               <div className="svm-star-picker" role="radiogroup" aria-label="Chọn số sao">
                 {[1, 2, 3, 4, 5].map((star) => (
@@ -259,6 +275,11 @@ function DishDialog({ dish, categoryName, branch, onClose, onOrderTakeaway, onRe
                 </button>
               </div>
             </form>
+            ) : (
+              <p className="svm-review-login">
+                Bạn cần đặt và hoàn thành đơn có món này để gửi đánh giá.
+              </p>
+            )
           ) : (
             <p className="svm-review-login">
               <Link className="sv-text-link" to="/tai-khoan" onClick={onClose}>Đăng nhập hội viên để đánh giá món này</Link>

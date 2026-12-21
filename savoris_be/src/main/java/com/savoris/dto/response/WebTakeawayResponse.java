@@ -41,11 +41,15 @@ public record WebTakeawayResponse(
     String cancelReason,
     BankAccount bankAccount,
     boolean autoConfirm,
-    boolean canCancel
+    boolean canCancel,
+    LocalDateTime paymentExpiresAt,
+    LocalDateTime handedOverAt,
+    LocalDateTime customerConfirmedAt,
+    LocalDateTime autoCompleteAt
 ) {
 
     @Schema(name = "TakeawayOrderItem")
-    public record Item(String itemName, Integer quantity, BigDecimal amount, OrderItemStatus status, String notes,
-                       String imageUrl) {
+    public record Item(Integer menuItemId, String itemName, Integer quantity, BigDecimal amount, OrderItemStatus status,
+                       String notes, String imageUrl) {
     }
 }

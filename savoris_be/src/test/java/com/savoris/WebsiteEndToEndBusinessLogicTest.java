@@ -150,14 +150,15 @@ class WebsiteEndToEndBusinessLogicTest extends IntegrationTestSupport {
     void postOrderRegisteredGuest_earnsPointsOnTakeawayHandover() throws Exception {
         String phone = uniquePhone();
 
-        // Guest places web takeaway before registering an account
+        // Guest places web takeaway before registering an account (prepaid BANK_TRANSFER)
         String placed = mockMvc.perform(post("/public/takeaway-orders")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"branchId\":" + branch.getId() + ",\"guestName\":\"Khách Mang Về\",\"guestPhone\":\"" + phone
-                    + "\",\"payMethod\":\"CASH\",\"items\":[{\"menuItemId\":" + dishA.getId() + ",\"quantity\":1}]}"))
+                    + "\",\"payMethod\":\"BANK_TRANSFER\",\"items\":[{\"menuItemId\":" + dishA.getId() + ",\"quantity\":1}]}"))
             .andExpect(status().isCreated())
             .andReturn().getResponse().getContentAsString();
         String code = JsonPath.read(placed, "$.code");
+        String token = JsonPath.read(placed, "$.token");
         Integer orderId = orderRepository.findByCode(code).orElseThrow().getId();
 
         // Guest registers on /tai-khoan with same phone after ordering
@@ -168,13 +169,14 @@ class WebsiteEndToEndBusinessLogicTest extends IntegrationTestSupport {
             .andReturn().getResponse().getContentAsString();
         Integer customerId = JsonPath.read(regJson, "$.customer.id");
 
-        // Staff pays -> kitchen prepares -> staff hands over -> links customer by phone and awards points
-        pay(cashier, orderId, 200000).andExpect(status().isCreated());
+        // Staff confirms transfer payment -> kitchen prepares -> staff hands over -> links customer by phone and awards points
+        payTransfer(cashier, orderId).andExpect(status().isCreated());
         String orderDetail = mockMvc.perform(get("/orders/" + orderId).with(as(cashier))).andReturn().getResponse().getContentAsString();
         Integer itemId = JsonPath.read(orderDetail, "$.items[0].id");
         mockMvc.perform(put("/kitchen/items/" + itemId + "/start").with(as(chef))).andExpect(status().isOk());
         mockMvc.perform(put("/kitchen/items/" + itemId + "/ready").with(as(chef))).andExpect(status().isOk());
-        mockMvc.perform(put("/orders/" + orderId + "/takeaway/handover").with(as(cashier))).andExpect(status().isOk());
+        mockMvc.perform(put("/orders/" + orderId + "/takeaway/dispatch").with(as(cashier))).andExpect(status().isOk());
+        mockMvc.perform(post("/public/takeaway-orders/" + token + "/confirm-received")).andExpect(status().isOk());
 
         CustomerEntity reloaded = customerRepository.findById(customerId).orElseThrow();
         assertThat(reloaded.getPoints()).isGreaterThan(0);
@@ -251,6 +253,29 @@ class WebsiteEndToEndBusinessLogicTest extends IntegrationTestSupport {
             .andExpect(status().isCreated())
             .andReturn().getResponse().getContentAsString();
         String customerToken = JsonPath.read(regJson, "$.accessToken");
+        Integer customerId = JsonPath.read(regJson, "$.customer.id");
+
+        // Blocked before purchasing dishA
+        mockMvc.perform(post("/customer/reviews")
+                .header("Authorization", "Bearer " + customerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"menuItemId\":" + dishA.getId() + ",\"rating\":4,\"comment\":\"Chưa mua\"}"))
+            .andExpect(status().isForbidden());
+
+        // Complete an order for this customer containing dishA
+        ensureCashSessionOpen(cashier);
+        String ordJson = mockMvc.perform(post("/orders").with(as(cashier))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"branchId\":" + branch.getId() + ",\"orderType\":\"TAKEAWAY\",\"customerId\":" + customerId
+                    + ",\"items\":[{\"menuItemId\":" + dishA.getId() + ",\"quantity\":1}]}"))
+            .andExpect(status().isCreated())
+            .andReturn().getResponse().getContentAsString();
+        int ordId = JsonPath.read(ordJson, "$.id");
+        int ordItemId = JsonPath.read(ordJson, "$.items[0].id");
+        Number ordTotal = JsonPath.read(ordJson, "$.totalAmount");
+        mockMvc.perform(put("/kitchen/items/" + ordItemId + "/ready").with(as(chef))).andExpect(status().isOk());
+        pay(cashier, ordId, ordTotal.longValue()).andExpect(status().isCreated());
+        mockMvc.perform(put("/orders/" + ordId + "/takeaway/handover").with(as(cashier))).andExpect(status().isOk());
 
         String revJson = mockMvc.perform(post("/customer/reviews")
                 .header("Authorization", "Bearer " + customerToken)
@@ -322,10 +347,12 @@ class WebsiteEndToEndBusinessLogicTest extends IntegrationTestSupport {
         // Guest claims transfer -> status AWAITING_PAYMENT, transferClaimedAt != null
         mockMvc.perform(post("/public/takeaway-orders/" + token + "/transferred")).andExpect(status().isOk());
 
-        // Staff confirms takeaway before payment -> status becomes OPEN
-        mockMvc.perform(put("/orders/" + orderId + "/takeaway/confirm").with(as(cashier))).andExpect(status().isOk());
+        // Staff cannot confirm unpaid web takeaway before cashier verifies bank transfer
+        mockMvc.perform(put("/orders/" + orderId + "/takeaway/confirm").with(as(cashier)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("ORDER_NOT_PAID"));
 
-        // Staff cancels OPEN unpaid claimed-transfer order -> refundDueAt MUST be set
+        // Staff cancels unpaid claimed-transfer order -> refundDueAt MUST be set
         mockMvc.perform(put("/orders/" + orderId + "/cancel").with(as(cashier))).andExpect(status().isOk());
         OrderEntity cancelled = orderRepository.findById(orderId).orElseThrow();
         assertThat(cancelled.getRefundDueAt()).isNotNull();

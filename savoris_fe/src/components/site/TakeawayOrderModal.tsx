@@ -2,7 +2,7 @@ import { AlertCircle, CheckCircle2, Minus, Plus, ShoppingBag, X } from 'lucide-r
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, get } from '../../api/client'
-import { branchLabel, formatBranchAddress, resolvePublicBranches } from '../../api/site'
+import { branchLabel, formatBranchAddress, mediaUrl, resolvePublicBranches } from '../../api/site'
 import type { BranchMenuItemResponse, GuestTableResponse, PublicBranchResponse } from '../../api/types'
 import { type WebsiteBranch } from '../../content/website'
 import { cloudinaryDeliveryUrl } from '../../lib/cloudinary'
@@ -53,6 +53,7 @@ export function TakeawayOrderModal({
   const [quantity, setQuantity] = useState(1)
   const [note, setNote] = useState('')
   const [addedFeedback, setAddedFeedback] = useState('')
+  const [failedPhotoSrc, setFailedPhotoSrc] = useState<string | null>(null)
 
   useEffect(() => {
     const el = dialogRef.current
@@ -151,6 +152,9 @@ export function TakeawayOrderModal({
     if (!selectedBranch) {
       return { ok: false, tone: 'warn' as const, text: 'Vui lòng chọn chi nhánh nhận món để kiểm tra giá và tình trạng còn món.' }
     }
+    if (selectedBranch.transferAvailable === false) {
+      return { ok: false, tone: 'bad' as const, text: 'Chi nhánh này chưa cấu hình tài khoản chuyển khoản riêng (VietQR), hiện tạm khóa đặt mang về trực tuyến.' }
+    }
     if (selectedBranch.acceptingTakeaway === false) {
       return { ok: false, tone: 'bad' as const, text: 'Chi nhánh này hiện tạm ngưng nhận đơn mang về hoặc bếp đang quá tải.' }
     }
@@ -201,7 +205,7 @@ export function TakeawayOrderModal({
     navigate(targetSlug ? `/mang-ve/${targetSlug}` : '/mang-ve')
   }
 
-  const photoUrl = dish?.imageUrl ? cloudinaryDeliveryUrl(dish.imageUrl, 'f_auto,q_auto,w_320') : undefined
+  const photoUrl = dish?.imageUrl ? mediaUrl(cloudinaryDeliveryUrl(dish.imageUrl, 'f_auto,q_auto,w_320')) : undefined
 
   return (
     <dialog
@@ -234,7 +238,11 @@ export function TakeawayOrderModal({
 
           <div className="svt-dish-card">
             <div className="svt-dish-thumb">
-              {photoUrl ? <img src={photoUrl} alt={dish.name} /> : dish.name.charAt(0)}
+              {photoUrl && failedPhotoSrc !== photoUrl ? (
+                <img src={photoUrl} alt={dish.name} onError={() => setFailedPhotoSrc(photoUrl)} />
+              ) : (
+                dish.name.charAt(0)
+              )}
             </div>
             <div className="svt-dish-meta">
               <h3>{liveDish?.name ?? dish.name}</h3>
@@ -315,7 +323,7 @@ export function TakeawayOrderModal({
               maxLength={255}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Ví dụ: Không hành, để riêng mắm tôm, ít cay…"
+              placeholder="Nhập ghi chú cho món ăn…"
             />
           </div>
 

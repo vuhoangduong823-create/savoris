@@ -23,7 +23,7 @@ export const ROLE_NAME: Record<string, string> = {
   OWNER: 'Quản trị chuỗi',
   BRANCH_MANAGER: 'Quản lý cơ sở',
   CASHIER: 'Máy POS Quầy',
-  KITCHEN: 'Màn hình Bếp & Bar',
+  KITCHEN: 'Màn hình Bếp',
 }
 
 // Roles a branch manager may create in their own branch; the owner creates any role
@@ -58,7 +58,7 @@ export const MENU: MenuEntry[] = [
   { to: '/admin/support', label: 'Hỗ trợ khách hàng', group: 'Vận hành', icon: 'support', show: (can) => can('SUPPORT_HANDLE') },
 
   // Kinh doanh, Thực đơn & Khách hàng
-  { to: '/admin/reports', label: 'Báo cáo & Lợi nhuận', group: 'Kinh doanh', icon: 'reports', show: (can) => can('REPORT_VIEW') },
+  { to: '/admin/reports', label: 'Báo cáo doanh thu', group: 'Kinh doanh', icon: 'reports', show: (can) => can('REPORT_VIEW') },
   { to: '/admin/menu', label: 'Thực đơn', group: 'Kinh doanh', icon: 'menu', show: (can) => can('MENU_MANAGE') || (can('MENU_AVAILABILITY') && can('STAFF_MANAGE')) },
   { to: '/admin/promotions', label: 'Mã giảm giá', group: 'Kinh doanh', icon: 'promotions', show: (can) => can('MENU_MANAGE') && can('CHAIN_SCOPE') },
   { to: '/admin/reviews', label: 'Đánh giá món ăn', group: 'Kinh doanh', icon: 'reviews', show: (can) => can('MENU_MANAGE') && can('CHAIN_SCOPE') },
@@ -72,15 +72,37 @@ export const MENU: MenuEntry[] = [
   { to: '/admin/settings', label: 'Cài đặt hệ thống', group: 'Hệ thống', icon: 'settings', show: (can) => can('PAYMENT_SETTINGS') && can('CHAIN_SCOPE') },
 ]
 
+export type PortalBase = '/admin' | '/quanly' | '/thungan' | '/bep'
+
+export function roleBase(role?: string): PortalBase {
+  if (role === 'BRANCH_MANAGER') return '/quanly'
+  if (role === 'CASHIER') return '/thungan'
+  if (role === 'KITCHEN') return '/bep'
+  return '/admin'
+}
+
+export function portalPath(subPath: string, role?: string): string {
+  const base = roleBase(role)
+  const clean = subPath.startsWith('/admin/')
+    ? subPath.slice('/admin'.length)
+    : subPath === '/admin'
+      ? ''
+      : subPath.startsWith('/')
+        ? subPath
+        : `/${subPath}`
+  return `${base}${clean}`
+}
+
 /** Where an account lands right after signing in */
-export function homePath(can: Can): string {
-  if (can('DASHBOARD_VIEW')) return '/admin/overview'
-  if (can('ORDER_TAKE')) return '/admin/pos'
-  if (can('PAYMENT_TAKE')) return '/admin/billing'
-  if (can('RESERVATION_MANAGE')) return '/admin/reservations'
-  if (can('KITCHEN_WORK')) return '/admin/kitchen'
-  if (can('REPORT_VIEW')) return '/admin/reports'
-  return '/admin/no-access'
+export function homePath(can: Can, role?: string): string {
+  const base = roleBase(role)
+  if (can('DASHBOARD_VIEW')) return `${base}/overview`
+  if (can('ORDER_TAKE')) return `${base}/pos`
+  if (can('PAYMENT_TAKE')) return `${base}/billing`
+  if (can('RESERVATION_MANAGE')) return `${base}/reservations`
+  if (can('KITCHEN_WORK')) return `${base}/kitchen`
+  if (can('REPORT_VIEW')) return `${base}/reports`
+  return `${base}/no-access`
 }
 
 export const BRANCH_STATUS_LABEL: Record<string, string> = { ACTIVE: 'Đang hoạt động', INACTIVE: 'Tạm ngưng', CLOSED: 'Lưu trữ' }
@@ -99,14 +121,24 @@ export const approvalDone = (status?: string) => status === 'APPROVED' || status
 export const PAYMENT_METHOD_LABEL: Record<string, string> = { CASH: 'Tiền mặt', CARD: 'Thẻ', BANK_TRANSFER: 'Chuyển khoản / VietQR' }
 export const TAKEAWAY_STAGE_LABEL: Record<string, string> = {
   PENDING: 'Chờ xác nhận',
-  CONFIRMED: 'Đã xác nhận',
+  CONFIRMED: 'Đang chế biến',
   PREPARING: 'Đang chế biến',
-  PACKING: 'Đang đóng gói',
+  PACKING: 'Sẵn sàng nhận món',
   READY_FOR_PICKUP: 'Sẵn sàng nhận món',
-  COMPLETED: 'Đã bàn giao',
+  HANDED_OVER: 'Đã bàn giao',
+  COMPLETED: 'Hoàn thành',
   CANCELLED: 'Đã hủy',
   REJECTED: 'Đã từ chối',
 }
+
+export const TAKEAWAY_FILTER_STAGES: Array<[string, string]> = [
+  ['PENDING', 'Chờ xác nhận'],
+  ['PREPARING', 'Đang chế biến'],
+  ['READY_FOR_PICKUP', 'Sẵn sàng nhận món'],
+  ['COMPLETED', 'Hoàn thành'],
+  ['CANCELLED', 'Đã hủy'],
+  ['REJECTED', 'Đã từ chối'],
+]
 
 export interface RoleMatrixRow {
   role: Role
@@ -131,24 +163,24 @@ export const ROLE_MATRIX: RoleMatrixRow[] = [
     role: 'BRANCH_MANAGER',
     label: 'Quản lý cơ sở',
     scope: 'Chi nhánh được giao',
-    home: '/admin/overview',
-    capabilities: 'Tổng quan & Báo cáo CN, Quản lý & tiếp nhận Đơn hàng & Mang về, Đặt bàn & Hàng chờ, Sơ đồ bàn & Bố cục, Xem Bếp/Bar, Phê duyệt 2 cấp (hủy món, giảm giá vượt ngưỡng, hoàn tiền), Kho & Nhập hàng & Kiểm kho/Báo hủy, Nhân sự & Chấm công CN (thêm/sửa/xóa hồ sơ NV, ca mẫu, điểm danh, chốt công tháng), Hỗ trợ KH, Bật/tắt món CN, Khách hàng, Giờ mở cửa CN, Tài khoản máy trạm CN (POS/KDS), Nhật ký CN.',
+    home: '/quanly/overview',
+    capabilities: 'Tổng quan & Báo cáo CN, Quản lý & tiếp nhận Đơn hàng & Mang về, Đặt bàn & Hàng chờ, Sơ đồ bàn & Bố cục, Xem Bếp/Bar, Phê duyệt 2 cấp (giảm giá vượt ngưỡng, hoàn tiền), Kho & Nhập hàng & Kiểm kho/Báo hủy, Nhân sự & Chấm công CN (thêm/sửa/xóa hồ sơ NV, ca mẫu, điểm danh, chốt công tháng), Hỗ trợ KH, Bật/tắt món CN, Khách hàng, Giờ mở cửa CN, Tài khoản máy trạm CN (POS/KDS), Nhật ký CN.',
     restrictions: 'Không xem/sửa chi nhánh khác; không tạo/sửa thực đơn gốc, khuyến mãi, VAT, ngân hàng; không mở khóa kỳ công đã chốt; không tự duyệt yêu cầu của chính mình.',
   },
   {
     role: 'CASHIER',
     label: 'Máy POS Quầy',
     scope: 'Chi nhánh được giao',
-    home: '/admin/pos',
-    capabilities: 'Bán hàng & Gọi món tại bàn (mở bàn, gọi thêm món, ghi chú dị ứng, bưng món SERVE, gửi yêu cầu hủy món VOID_REQUEST), Thu tiền tại quầy (Tiền mặt/Thẻ/VietQR/Split Tender), Tạo đơn mang về tại quầy, Áp mã khuyến mãi & Giảm giá (≤ ngưỡng hoặc gửi duyệt), Tách hóa đơn, Hoàn tiền 2 cấp & Tất toán hoàn chuyển khoản, Mở/Chốt ca thu ngân, Đặt bàn & Waitlist & Xếp bàn, Sơ đồ bàn (nhận khách, chuyển/gộp bàn), Xử lý đơn mang về, Khách hàng & Hội viên, Hỗ trợ KH.',
-    restrictions: 'Phải có ca thu ngân mở tại chi nhánh trước khi tạo đơn hàng và phải mở ca riêng trước khi thu tiền; không tự duyệt hủy món đã vào bếp, giảm giá vượt ngưỡng hay hoàn tiền; không sửa kho, thực đơn gốc, nhân sự hay bố cục bàn.',
+    home: '/thungan/pos',
+    capabilities: 'Bán hàng & Gọi món tại bàn (mở bàn, gọi thêm món, ghi chú dị ứng, bưng món SERVE, hủy món trực tiếp không cần quản lý duyệt), Thu tiền tại quầy (Tiền mặt/Thẻ/VietQR/Split Tender), Tạo đơn mang về tại quầy, Áp mã khuyến mãi & Giảm giá (≤ ngưỡng hoặc gửi duyệt), Tách hóa đơn, Hoàn tiền 2 cấp & Tất toán hoàn chuyển khoản, Mở/Chốt ca thu ngân, Đặt bàn & Waitlist & Xếp bàn, Sơ đồ bàn (nhận khách, chuyển/gộp bàn), Xử lý đơn mang về, Khách hàng & Hội viên, Hỗ trợ KH.',
+    restrictions: 'Phải có ca thu ngân mở tại chi nhánh trước khi tạo đơn hàng và phải mở ca riêng trước khi thu tiền; không tự duyệt giảm giá vượt ngưỡng hay hoàn tiền; không sửa kho, thực đơn gốc, nhân sự hay bố cục bàn.',
   },
   {
     role: 'KITCHEN',
-    label: 'Màn hình Bếp & Bar',
-    scope: 'Trạm Bếp & Quầy bar tại chi nhánh được giao',
-    home: '/admin/kitchen',
-    capabilities: 'Màn hình KDS chung lọc linh hoạt Tất cả / Bếp / Quầy bar (nhận chế biến, báo xong), Báo sự cố món (hết nguyên liệu/chậm/không làm được), Bật/tắt trạng thái còn món tại chi nhánh.',
+    label: 'Màn hình Bếp',
+    scope: 'Trạm Bếp tại chi nhánh được giao',
+    home: '/bep/kitchen',
+    capabilities: 'Màn hình KDS hiển thị các món chế biến tại bếp (bấm ra món trực tiếp, xác nhận/từ chối hủy món), Báo sự cố món (hết nguyên liệu/chậm/không làm được), Bật/tắt trạng thái còn món tại chi nhánh.',
     restrictions: 'Không xem giá bán, hóa đơn, doanh thu hay thông tin khách hàng.',
   },
 ]

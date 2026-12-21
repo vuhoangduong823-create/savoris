@@ -128,8 +128,9 @@ public class PaymentServiceImpl implements PaymentService {
         if (approvalRequestRepository.existsByOrderIdAndTypeAndStatus(order.getId(), ApprovalType.DISCOUNT, ApprovalStatus.PENDING)) {
             throw new AppException(ErrorCode.APPROVAL_REQUIRED, "Giảm giá của đơn " + order.getCode() + " đang chờ quản lý duyệt");
         }
-        if (approvalRequestRepository.existsByOrderIdAndTypeAndStatus(order.getId(), ApprovalType.VOID_ITEM, ApprovalStatus.PENDING)) {
-            throw new AppException(ErrorCode.APPROVAL_REQUIRED, "Đơn " + order.getCode() + " đang có yêu cầu hủy món chờ quản lý duyệt");
+        if (approvalRequestRepository.existsByOrderIdAndTypeAndStatus(order.getId(), ApprovalType.VOID_ITEM, ApprovalStatus.PENDING)
+            || orderItemRepository.countByOrderIdAndStatusIn(order.getId(), List.of(com.savoris.constant.OrderItemStatus.VOID_REQUESTED)) > 0) {
+            throw new AppException(ErrorCode.APPROVAL_REQUIRED, "Đơn " + order.getCode() + " đang có món chờ bếp xác nhận hủy — vui lòng đợi bếp phản hồi trước khi thu tiền");
         }
         BigDecimal total = order.getTotalAmount();
         List<CreatePaymentRequest.Tender> splitTenders = request.getTenders();
@@ -166,7 +167,9 @@ public class PaymentServiceImpl implements PaymentService {
         }
         PaymentEntity saved = paymentRepository.save(payment);
 
-        if (order.getStatus() == OrderStatus.AWAITING_PAYMENT) {
+        if (order.getStatus() == OrderStatus.AWAITING_PAYMENT
+            || (order.getType() == com.savoris.constant.OrderType.TAKEAWAY
+                && order.getTakeawayStage() == com.savoris.constant.TakeawayStage.PENDING)) {
             sendToKitchen(order, staffId);
         }
         auditLogger.log(staffId, order.getBranchId(), "PAYMENT_RECEIVED", "PAYMENT", saved.getId(), null,
@@ -252,7 +255,9 @@ public class PaymentServiceImpl implements PaymentService {
         }
         List<com.savoris.entity.PaymentTenderEntity> savedTenders = paymentTenderRepository.saveAll(entities);
 
-        if (order.getStatus() == OrderStatus.AWAITING_PAYMENT) {
+        if (order.getStatus() == OrderStatus.AWAITING_PAYMENT
+            || (order.getType() == com.savoris.constant.OrderType.TAKEAWAY
+                && order.getTakeawayStage() == com.savoris.constant.TakeawayStage.PENDING)) {
             sendToKitchen(order, staffId);
         }
         auditLogger.log(staffId, order.getBranchId(), "PAYMENT_SPLIT_TENDER", "PAYMENT", saved.getId(), null,
@@ -359,19 +364,33 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private void sendToKitchen(OrderEntity order, Integer staffId) {
+        LocalDateTime now = LocalDateTime.now();
         order.setStatus(OrderStatus.OPEN);
         if (order.getType() == com.savoris.constant.OrderType.TAKEAWAY
             && (order.getTakeawayStage() == null || order.getTakeawayStage() == com.savoris.constant.TakeawayStage.PENDING)) {
-            order.setTakeawayStage(com.savoris.constant.TakeawayStage.CONFIRMED);
             if (staffId != null && order.getConfirmedBy() == null) {
                 order.setConfirmedBy(staffId);
             }
             if (order.getConfirmedAt() == null) {
-                order.setConfirmedAt(LocalDateTime.now());
+                order.setConfirmedAt(now);
+            }
+            List<com.savoris.entity.OrderItemEntity> activeItems = orderItemRepository.findByOrderId(order.getId()).stream()
+                .filter(i -> i.getStatus() != com.savoris.constant.OrderItemStatus.CANCELLED)
+                .toList();
+            boolean allReady = !activeItems.isEmpty() && activeItems.stream().allMatch(i ->
+                i.getStatus() == com.savoris.constant.OrderItemStatus.READY
+                    || i.getStatus() == com.savoris.constant.OrderItemStatus.SERVED);
+            if (allReady) {
+                order.setTakeawayStage(com.savoris.constant.TakeawayStage.READY_FOR_PICKUP);
+                if (order.getReadyForPickupAt() == null) {
+                    order.setReadyForPickupAt(now);
+                }
+            } else {
+                order.setTakeawayStage(com.savoris.constant.TakeawayStage.PREPARING);
             }
         }
         orderRepository.save(order);
-        orderItemRepository.requeue(order.getId(), LocalDateTime.now());
+        orderItemRepository.requeue(order.getId(), now);
         log.info("Web takeaway {} paid: sent to the kitchen", order.getCode());
         // Only ready-made dishes: nothing to cook, the guest can come now
         takeawayNotifier.notifyIfReady(order);

@@ -14,13 +14,13 @@ import {
   ShoppingBag,
   Wallet,
 } from 'lucide-react'
-import { ApiError, get, put } from '../api/client'
+import { ApiError, get, postWithHeaders, put } from '../api/client'
 import type { OrderManagementResponse, OrderResponse, TakeawayStage } from '../api/types'
 import { useAuth } from '../auth'
 import { ErrorNotice } from '../components/Feedback'
 import { useToast } from '../components/Toast'
-import { confirmDialog, promptDialog } from '../components/ui/Dialog'
-import { PAYMENT_METHOD_LABEL, TAKEAWAY_STAGE_LABEL, isChainWide, isOwner } from '../lib/access'
+import { confirmDialog } from '../components/ui/Dialog'
+import { PAYMENT_METHOD_LABEL, TAKEAWAY_FILTER_STAGES, TAKEAWAY_STAGE_LABEL, isChainWide, isOwner, portalPath } from '../lib/access'
 import { ITEM_STATUS_LABEL, ORDER_TYPE_LABEL } from '../lib/format'
 import { PageHeading, clock, dayTime, shiftIso, todayIso, useLiveBranch, useLiveChainOrders, vnd } from './shared'
 
@@ -48,6 +48,7 @@ const STAGE_CLASS: Record<string, string> = {
   PREPARING: 'pending',
   PACKING: 'pending',
   READY_FOR_PICKUP: 'active',
+  HANDED_OVER: 'active',
   COMPLETED: 'active',
   CANCELLED: '',
   REJECTED: '',
@@ -56,13 +57,13 @@ const STAGE_CLASS: Record<string, string> = {
 function orderDotClass(o: OrderResponse): string {
   if (o.status === 'CANCELLED' || o.takeawayStage === 'REJECTED' || o.takeawayStage === 'CANCELLED') return 'is-cancel'
   if (o.status === 'COMPLETED' || o.takeawayStage === 'COMPLETED') return 'is-done'
-  if (o.takeawayStage === 'READY_FOR_PICKUP') return 'is-ready'
+  if (o.takeawayStage === 'READY_FOR_PICKUP' || o.takeawayStage === 'HANDED_OVER') return 'is-ready'
   if (o.status === 'AWAITING_PAYMENT' || o.takeawayStage === 'PENDING') return 'is-pending'
   return 'is-open'
 }
 
 export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: { branchId?: number; viewOnly?: boolean }) {
-  const { can, branchId: ownBranchId } = useAuth()
+  const { can, branchId: ownBranchId, role } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
   const chain = isChainWide(can)
@@ -89,6 +90,16 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [rejectTarget, setRejectTarget] = useState<OrderResponse | null>(null)
+  const [rejectPreset, setRejectPreset] = useState('Hết nguyên liệu / Hết món')
+  const [rejectCustom, setRejectCustom] = useState('')
+
+  const REJECT_REASONS = [
+    'Hết nguyên liệu / Hết món',
+    'Bếp đang quá tải',
+    'Chi nhánh sắp đóng cửa',
+    'Không liên hệ được với khách',
+  ]
   const prevPendingRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -209,6 +220,24 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
     }
   }
 
+  async function confirmTransferPayment(order: OrderResponse) {
+    if (!order.id) return
+    const ok = await confirmDialog({
+      title: `Xác nhận đã nhận chuyển khoản đơn ${order.code}?`,
+      message: `${!order.transferClaimedAt ? 'Khách chưa bấm "Tôi đã chuyển khoản". ' : ''}Nếu đã thấy đủ ${vnd(order.totalAmount)} về tài khoản chi nhánh, bấm xác nhận để chuyển đơn sang Đã thanh toán và đẩy thẳng xuống Bếp ngay.`,
+      confirmLabel: 'Xác nhận đã nhận tiền',
+    })
+    if (!ok) return
+    const key = `pay-transfer-${order.id}-${Date.now()}`
+    await runAction('confirm-transfer', `Đã xác nhận chuyển khoản đơn ${order.code} và chuyển xuống bếp`, () =>
+      postWithHeaders(
+        '/payments',
+        { orderId: order.id, paymentMethod: 'BANK_TRANSFER' },
+        { 'Idempotency-Key': key },
+      ),
+    )
+  }
+
   async function confirmOrder(order: OrderResponse) {
     if (order.payMethod === 'BANK_TRANSFER' && !order.paid) {
       const ok = await confirmDialog({
@@ -223,16 +252,20 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
     )
   }
 
-  async function rejectOrder(order: OrderResponse) {
-    const reason = await promptDialog({
-      title: `Từ chối đơn mang về ${order.code}`,
-      label: 'Lý do từ chối (gửi hiển thị cho khách)',
-      confirmLabel: 'Xác nhận từ chối',
-      minLength: 3,
-    })
-    if (!reason) return
-    await runAction('reject', `Đã từ chối đơn ${order.code}`, () =>
-      put(`/orders/${order.id}/takeaway/reject`, { reason }),
+  function rejectOrder(order: OrderResponse) {
+    setRejectTarget(order)
+    setRejectPreset(REJECT_REASONS[0])
+    setRejectCustom('')
+  }
+
+  async function submitRejectOrder() {
+    if (!rejectTarget) return
+    const reason = rejectPreset === 'OTHER' ? rejectCustom.trim() : rejectPreset
+    if (reason.length < 3) return
+    const target = rejectTarget
+    setRejectTarget(null)
+    await runAction('reject', `Đã từ chối đơn ${target.code} và gửi thông báo cho khách`, () =>
+      put(`/orders/${target.id}/takeaway/reject`, { reason }),
     )
   }
 
@@ -249,9 +282,7 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
   const activeItems = (selected?.items ?? []).filter((i) => i.status !== 'CANCELLED')
   const allDishesReady =
     activeItems.length > 0 && activeItems.every((i) => i.status === 'READY' || i.status === 'SERVED')
-  const kitchenAlreadyCooking = activeItems.some(
-    (i) => i.needsKitchen !== false && (i.status === 'COOKING' || i.status === 'READY' || i.status === 'SERVED' || i.status === 'VOID_REQUESTED'),
-  )
+  const hasServedItems = activeItems.some((i) => i.status === 'SERVED')
   const isTakeaway = selected?.orderType === 'TAKEAWAY'
   const stage = selected?.takeawayStage as TakeawayStage | undefined
   const paymentLabelOf = (o: OrderResponse) =>
@@ -373,7 +404,7 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
           {showStageSelect && (
             <select aria-label="Lọc tiến độ mang về" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
               <option value="">Mọi bước mang về</option>
-              {Object.entries(TAKEAWAY_STAGE_LABEL).map(([k, lbl]) => (
+              {TAKEAWAY_FILTER_STAGES.map(([k, lbl]) => (
                 <option key={k} value={k}>{lbl}</option>
               ))}
             </select>
@@ -469,7 +500,7 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {selected.status === 'OPEN' && isTakeaway && allDishesReady && stage !== 'PACKING' && stage !== 'READY_FOR_PICKUP' ? (
+                {selected.status === 'OPEN' && isTakeaway && allDishesReady && stage !== 'PACKING' && stage !== 'READY_FOR_PICKUP' && stage !== 'HANDED_OVER' ? (
                   <span className="ap-status pending">Bếp đã xong · Chờ đóng gói</span>
                 ) : selected.takeawayStage ? (
                   <span className={`ap-status ${STAGE_CLASS[selected.takeawayStage] ?? ''}`}>
@@ -589,13 +620,15 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
               <div className="ad-actions" style={{ marginTop: 6, flexWrap: 'wrap' }}>
                 {canManageTakeaway && (selected.status === 'AWAITING_PAYMENT' || stage === 'PENDING') && (
                   <>
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => void confirmOrder(selected)}
-                    >
-                      <Check size={15} /> Xác nhận &amp; gửi bếp
-                    </button>
+                    {selected.paid ? (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void confirmOrder(selected)}
+                      >
+                        <Check size={15} /> Xác nhận &amp; gửi bếp
+                      </button>
+                    ) : null}
                     {!selected.paid && (
                       <button type="button" className="ap-secondary" disabled={busyAction !== null} onClick={() => void rejectOrder(selected)}>
                         <Ban size={15} /> Từ chối đơn
@@ -604,34 +637,43 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
                   </>
                 )}
 
-                {canFulfill && selected.status === 'OPEN' && allDishesReady && stage !== 'PACKING' && stage !== 'READY_FOR_PICKUP' && (
-                  <button
-                    type="button"
-                    className="ap-secondary"
-                    disabled={busyAction !== null}
-                    onClick={() => void runAction('pack', `Đơn ${selected.code} đang đóng gói`, () => put(`/orders/${selected.id}/takeaway/pack`))}
-                  >
-                    <Package size={15} /> Bắt đầu đóng gói
-                  </button>
+                {canTakePayment && !selected.paid && selected.status === 'AWAITING_PAYMENT' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void confirmTransferPayment(selected)}
+                    >
+                      <Wallet size={15} /> {busyAction === 'confirm-transfer' ? 'Đang xác nhận…' : 'Xác nhận đã chuyển khoản'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ap-secondary"
+                      disabled={busyAction !== null}
+                      onClick={() => navigate(portalPath(`/billing?order=${selected.id}`, role))}
+                    >
+                      Mở trang Thanh toán
+                    </button>
+                  </>
                 )}
 
-                {canFulfill && selected.status === 'OPEN' && allDishesReady && stage !== 'READY_FOR_PICKUP' && (
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void runAction('ready', `Đơn ${selected.code} đã sẵn sàng nhận món`, () => put(`/orders/${selected.id}/takeaway/ready`))}
-                  >
-                    <PackageCheck size={15} /> Sẵn sàng nhận món
-                  </button>
-                )}
-
-                {canTakePayment && !selected.paid && (
-                  <button type="button" onClick={() => navigate(`/admin/billing?order=${selected.id}`)}>
+                {canTakePayment && !selected.paid && selected.status !== 'AWAITING_PAYMENT' && (
+                  <button type="button" onClick={() => navigate(portalPath(`/billing?order=${selected.id}`, role))}>
                     <Wallet size={15} /> Thu tiền tại quầy
                   </button>
                 )}
 
-                {canFulfill && selected.status === 'OPEN' && allDishesReady && selected.paid && (
+                {canFulfill && selected.status === 'OPEN' && allDishesReady && selected.paid && stage !== 'HANDED_OVER' && selected.orderSource === 'WEB_TAKEAWAY' && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void runAction('dispatch', `Đã bàn giao đơn ${selected.code} · chờ khách xác nhận`, () => put(`/orders/${selected.id}/takeaway/dispatch`))}
+                  >
+                    <CheckCircle2 size={15} /> Bàn giao · Chờ khách xác nhận
+                  </button>
+                )}
+
+                {canFulfill && selected.status === 'OPEN' && allDishesReady && selected.paid && stage !== 'HANDED_OVER' && selected.orderSource !== 'WEB_TAKEAWAY' && (
                   <button
                     type="button"
                     disabled={busyAction !== null}
@@ -641,14 +683,24 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
                   </button>
                 )}
 
-                {canTakePayment && !selected.paid && selected.status === 'OPEN' && !kitchenAlreadyCooking && (
+                {canFulfill && selected.status === 'OPEN' && stage === 'HANDED_OVER' && (
+                  <span className="ad-muted" style={{ fontSize: 12.5 }}>
+                    Đã bàn giao{selected.handedOverAt ? ` lúc ${new Intl.DateTimeFormat('vi-VN', { timeStyle: 'short' }).format(new Date(selected.handedOverAt))}` : ''} — đang chờ khách xác nhận nhận hàng (tự hoàn tất sau 2 giờ).
+                  </span>
+                )}
+
+                {canTakePayment && !selected.paid && selected.status === 'OPEN' && !hasServedItems && (
                   <button type="button" className="ap-secondary" disabled={busyAction !== null} onClick={() => void cancelOrder(selected)}>
                     <Ban size={15} /> Hủy đơn
                   </button>
                 )}
 
+                {selected.status === 'AWAITING_PAYMENT' && !selected.paid && (
+                  <span className="ad-muted" style={{ fontSize: 12.5 }}>Chờ thu ngân xác nhận đã nhận chuyển khoản trước khi gửi bếp.</span>
+                )}
+
                 {selected.status === 'OPEN' && !allDishesReady && (
-                  <span className="ad-muted" style={{ fontSize: 12.5 }}>Đang chờ bếp/bar hoàn thành tất cả món trước khi đóng gói &amp; bàn giao.</span>
+                  <span className="ad-muted" style={{ fontSize: 12.5 }}>Đang chờ bếp/bar hoàn thành tất cả món để sẵn sàng bàn giao.</span>
                 )}
                 {selected.status === 'OPEN' && allDishesReady && !selected.paid && (
                   <span className="ad-muted" style={{ fontSize: 12.5 }}>Món đã xong — cần thu ngân xác nhận thanh toán trước khi bàn giao hoàn tất.</span>
@@ -658,9 +710,14 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
 
             {!viewOnly && !isTakeaway && canTakePayment && !selected.paid && selected.status !== 'COMPLETED' && selected.status !== 'CANCELLED' && (
               <div className="ad-actions" style={{ marginTop: 6, flexWrap: 'wrap' }}>
-                <button type="button" onClick={() => navigate(`/admin/billing?order=${selected.id}`)}>
+                <button type="button" onClick={() => navigate(portalPath(`/billing?order=${selected.id}`, role))}>
                   <Wallet size={15} /> Thu tiền tại quầy
                 </button>
+                {selected.status === 'OPEN' && !hasServedItems && (
+                  <button type="button" className="ap-secondary" disabled={busyAction !== null} onClick={() => void cancelOrder(selected)}>
+                    <Ban size={15} /> Hủy đơn
+                  </button>
+                )}
               </div>
             )}
             {!viewOnly && selected.status === 'CANCELLED' && selected.refundDueAt && canTakePayment && (
@@ -689,6 +746,70 @@ export function OrdersAdminPage({ branchId: forBranch, viewOnly: forcedView }: {
           </div>
         )}
       </div>
+
+      {rejectTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Từ chối đơn mang về ${rejectTarget.code}`}
+          onClick={() => setRejectTarget(null)}
+          style={{
+            position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#fff', borderRadius: 12, width: '100%', maxWidth: 460,
+              padding: 22, boxShadow: '0 20px 50px rgba(15, 23, 42, 0.25)',
+            }}
+          >
+            <h3 style={{ margin: '0 0 8px', fontSize: 17 }}>Từ chối đơn mang về {rejectTarget.code}</h3>
+            <p className="ad-muted" style={{ margin: '0 0 14px', fontSize: 13 }}>
+              Lý do từ chối sẽ được gửi thông báo trực tiếp tới trang theo dõi đơn của khách hàng.
+            </p>
+            <label className="ad-field" style={{ marginBottom: 12 }}>
+              Lý do từ chối
+              <select
+                aria-label="Chọn lý do từ chối đơn"
+                value={rejectPreset}
+                onChange={(e) => setRejectPreset(e.target.value)}
+              >
+                {REJECT_REASONS.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+                <option value="OTHER">Khác</option>
+              </select>
+            </label>
+            {rejectPreset === 'OTHER' && (
+              <label className="ad-field" style={{ marginBottom: 12 }}>
+                Nhập lý do cụ thể
+                <input
+                  autoFocus
+                  placeholder="Nhập lý do từ chối đơn…"
+                  value={rejectCustom}
+                  onChange={(e) => setRejectCustom(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void submitRejectOrder()}
+                />
+              </label>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="ap-secondary" onClick={() => setRejectTarget(null)}>
+                Đóng
+              </button>
+              <button
+                type="button"
+                className="ap-primary"
+                disabled={busyAction !== null || (rejectPreset === 'OTHER' && rejectCustom.trim().length < 3)}
+                onClick={() => void submitRejectOrder()}
+              >
+                Xác nhận từ chối
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

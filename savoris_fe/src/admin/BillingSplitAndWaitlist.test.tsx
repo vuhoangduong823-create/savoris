@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { get, patch, post, postWithHeaders, put } from '../api/client'
+import { del, get, patch, post, postWithHeaders, put } from '../api/client'
 import { BillingPage } from './BillingPage'
 import { ReservationsPage } from '../pages/ReservationsPage'
 
@@ -73,7 +73,11 @@ describe('V32 UI: split tender, service charge & waitlist', () => {
 
     expect(await screen.findByText(/Phí dịch vụ \(5%\)/)).toBeInTheDocument()
 
-    // Enable split tender mode: 60,000 CASH + 76,080 CARD
+    // CARD option and manual transaction reference input are removed
+    expect(screen.queryByRole('radio', { name: 'Thẻ' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Mã giao dịch thẻ/)).not.toBeInTheDocument()
+
+    // Enable split tender mode: 60,000 CASH + 76,080 BANK_TRANSFER
     fireEvent.click(screen.getByLabelText(/Chia nhiều phương thức/))
     fireEvent.change(screen.getByLabelText(/Phần 1/), { target: { value: '60000' } })
     fireEvent.change(screen.getByLabelText(/Khách đưa tiền mặt/), { target: { value: '100000' } })
@@ -87,7 +91,7 @@ describe('V32 UI: split tender, service charge & waitlist', () => {
       orderId: 55,
       tenders: [
         { method: 'CASH', amount: 60000, cashReceived: 100000 },
-        { method: 'CARD', amount: 76080 },
+        { method: 'BANK_TRANSFER', amount: 76080 },
       ],
     })
   })
@@ -410,5 +414,102 @@ describe('V32 UI: split tender, service charge & waitlist', () => {
     fireEvent.change(screen.getByLabelText(/Phần 1/), { target: { value: '36400' } })
     await waitFor(() => expect(get).toHaveBeenCalledWith('/payments/orders/56/vietqr?amount=36400'))
     expect(await screen.findByText(/Chia phương thức · Xác nhận tay/)).toBeInTheDocument()
+  })
+
+  it('lets cashier look up member on BillingPage, caps points to order subtotal, and applies loyalty discount', async () => {
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.startsWith('/orders/branch/4/refunds-due')) return [] as never
+      if (path.startsWith('/orders/branch/4')) {
+        return [{
+          id: 88,
+          code: 'B4-261220-0088',
+          branchId: 4,
+          orderType: 'DINE_IN',
+          tableId: 3,
+          tableName: 'S3',
+          status: 'OPEN',
+          paid: false,
+          createdAt: '2026-12-20T15:00:00',
+          subtotal: 75000,
+          vatAmount: 6000,
+          totalAmount: 81000,
+          items: [{ id: 1, itemName: 'Chả giò giòn rụm', quantity: 1, amount: 75000, status: 'READY' }],
+        }] as never
+      }
+      if (path === '/payments/cash-session') {
+        return { openedAt: '2026-12-20T08:00:00', invoiceCount: 0, totalCash: 0, totalCard: 0, totalTransfer: 0 } as never
+      }
+      if (path.startsWith('/customers/by-phone?phone=0374838483')) {
+        return { id: 7, fullName: 'Nguyễn Ngọc Nam', phone: '0374838483', points: 117 } as never
+      }
+      return [] as never
+    })
+    vi.mocked(put).mockResolvedValueOnce({} as never)
+
+    render(<BillingPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /B4-261220-0088/ }))
+
+    fireEvent.change(await screen.findByLabelText('SĐT hội viên đổi điểm'), { target: { value: '0374838483' } })
+    fireEvent.click(screen.getByRole('button', { name: /Tra hội viên/ }))
+
+    // Max points capped to 75 (for 75,000 subtotal), NOT 117
+    const maxBtn = await screen.findByRole('button', { name: 'Dùng tối đa (75)' })
+    fireEvent.click(maxBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Áp dụng điểm' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/orders/88/loyalty', {
+      customerId: 7,
+      pointsToUse: 75,
+    }))
+  })
+
+  it('applies and removes a promotion code on an open order from counter billing', async () => {
+    let applied = false
+    vi.mocked(get).mockImplementation(async (path: string) => {
+      if (path.startsWith('/orders/branch/4')) {
+        return [{
+          id: 89,
+          code: 'B4-261221-0089',
+          branchId: 4,
+          orderType: 'DINE_IN',
+          tableId: 4,
+          tableName: 'S4',
+          status: 'OPEN',
+          paid: false,
+          createdAt: '2026-12-21T10:00:00',
+          subtotal: 200000,
+          promotionId: applied ? 5 : undefined,
+          promotionCode: applied ? 'SAVORIS' : undefined,
+          discountAmount: applied ? 20000 : 0,
+          vatAmount: applied ? 14400 : 16000,
+          totalAmount: applied ? 194400 : 216000,
+          items: [{ id: 1, itemName: 'Bò lúc lắc', quantity: 1, amount: 200000, status: 'SERVED' }],
+        }] as never
+      }
+      if (path === '/payments/cash-session') {
+        return { openedAt: '2026-12-21T08:00:00', invoiceCount: 0, totalCash: 0, totalCard: 0, totalTransfer: 0 } as never
+      }
+      return [] as never
+    })
+    vi.mocked(put).mockImplementationOnce(async () => {
+      applied = true
+      return { id: 89, promotionId: 5, promotionCode: 'SAVORIS', discountAmount: 20000 } as never
+    })
+    vi.mocked(del).mockImplementationOnce(async () => {
+      applied = false
+      return { id: 89, discountAmount: 0 } as never
+    })
+
+    render(<BillingPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /B4-261221-0089/ }))
+
+    fireEvent.change(await screen.findByLabelText('Mã giảm giá'), { target: { value: 'savoris' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Áp dụng' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/orders/89/promotion', { code: 'SAVORIS' }))
+    expect(await screen.findByText(/Đang áp dụng: SAVORIS/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bỏ mã' }))
+    await waitFor(() => expect(del).toHaveBeenCalledWith('/orders/89/promotion'))
   })
 })

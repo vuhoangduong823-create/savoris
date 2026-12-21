@@ -29,7 +29,7 @@ export function Login() {
       portalSub="Quản trị & Máy trạm vận hành"
       activePortal="staff"
       title="Đăng nhập hệ thống"
-      subtitle="Dành cho Quản trị chuỗi, Quản lý cơ sở, Máy POS và Bếp & Bar."
+      subtitle="Dành cho Quản trị chuỗi, Quản lý cơ sở, Máy POS và Bếp."
       footer={(
         <>
           <div className="al-foot-row">
@@ -62,7 +62,7 @@ export function Login() {
             <input
               className="al-input"
               autoComplete="username"
-              placeholder="vd: admin, quanly, thungan, daubep"
+              placeholder="Nhập tên đăng nhập"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               required

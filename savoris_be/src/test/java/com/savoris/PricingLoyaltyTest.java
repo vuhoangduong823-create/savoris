@@ -32,6 +32,7 @@ import java.util.concurrent.Future;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -284,6 +285,32 @@ class PricingLoyaltyTest extends IntegrationTestSupport {
             .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void applyAndRemovePromotionCodeOnOpenOrderUpdatesTotalsAndUsageCount() throws Exception {
+        PromotionEntity promo = promotion("BILL" + unique(), DiscountType.FIXED_AMOUNT, 15000, null, 50000, 10, null);
+        // 2 x 50.000 = 100.000
+        int orderId = JsonPath.read(order(body(2, null, null, null))
+            .andExpect(status().isCreated())
+            .andReturn().getResponse().getContentAsString(), "$.id");
+
+        mockMvc.perform(put("/orders/" + orderId + "/promotion").with(as(cashierOf(branch.getId())))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"" + promo.getCode() + "\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.promotionId").value(promo.getId()))
+            .andExpect(jsonPath("$.promotionCode").value(promo.getCode()))
+            .andExpect(jsonPath("$.discountAmount").value(15000))
+            .andExpect(jsonPath("$.totalAmount").value(85000));
+        assertThat(promotionRepository.findById(promo.getId()).orElseThrow().getUsedCount()).isEqualTo(1);
+
+        mockMvc.perform(delete("/orders/" + orderId + "/promotion").with(as(cashierOf(branch.getId()))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.promotionId").doesNotExist())
+            .andExpect(jsonPath("$.promotionCode").doesNotExist())
+            .andExpect(jsonPath("$.discountAmount").value(0))
+            .andExpect(jsonPath("$.totalAmount").value(100000));
+        assertThat(promotionRepository.findById(promo.getId()).orElseThrow().getUsedCount()).isEqualTo(0);
+    }
+
     // ---------------------------------------------------------------- loyalty points
 
     @Test
@@ -354,6 +381,58 @@ class PricingLoyaltyTest extends IntegrationTestSupport {
         CustomerEntity after = customerRepository.findById(customer.getId()).orElseThrow();
         assertThat(after.getPoints()).isZero();
         assertThat(after.getTotalSpent()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    void applyLoyaltyOnOpenOrder_deductsPointsRecalculatesTotalAndRefundsOnDecrease() throws Exception {
+        setVat("10");
+        CustomerEntity member = customer(117); // 117 points > 50,000 subtotal (max 50 points)
+
+        // Open order WITHOUT customer/points first (typical dine-in / counter flow)
+        String created = order(body(1, null, null, null))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.subtotal").value(50000))
+            .andExpect(jsonPath("$.totalAmount").value(55000))
+            .andReturn().getResponse().getContentAsString();
+        int orderId = JsonPath.read(created, "$.id");
+
+        // Trying to spend 117 points on a 50,000 order is rejected (max 50)
+        mockMvc.perform(put("/orders/" + orderId + "/loyalty").with(as(cashier))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + member.getId() + ",\"pointsToUse\":117}"))
+            .andExpect(status().isBadRequest());
+
+        // Apply 30 points -> subtotal 50,000 - 30,000 = 20,000 + 10% VAT = 22,000; member has 87 pts left
+        mockMvc.perform(put("/orders/" + orderId + "/loyalty").with(as(cashier))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + member.getId() + ",\"pointsToUse\":30}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.customerId").value(member.getId()))
+            .andExpect(jsonPath("$.pointsUsed").value(30))
+            .andExpect(jsonPath("$.pointsDiscount").value(30000))
+            .andExpect(jsonPath("$.vatAmount").value(2000))
+            .andExpect(jsonPath("$.totalAmount").value(22000));
+        assertThat(customerRepository.findById(member.getId()).orElseThrow().getPoints()).isEqualTo(87);
+
+        // Reduce to 10 points -> 20 points refunded back (107 pts), total becomes 44,000
+        mockMvc.perform(put("/orders/" + orderId + "/loyalty").with(as(cashier))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + member.getId() + ",\"pointsToUse\":10}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.pointsUsed").value(10))
+            .andExpect(jsonPath("$.pointsDiscount").value(10000))
+            .andExpect(jsonPath("$.totalAmount").value(44000));
+        assertThat(customerRepository.findById(member.getId()).orElseThrow().getPoints()).isEqualTo(107);
+
+        // Increase to max 50 points -> total becomes 0, member has 67 pts left
+        mockMvc.perform(put("/orders/" + orderId + "/loyalty").with(as(cashier))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"customerId\":" + member.getId() + ",\"pointsToUse\":50}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.pointsUsed").value(50))
+            .andExpect(jsonPath("$.pointsDiscount").value(50000))
+            .andExpect(jsonPath("$.totalAmount").value(0));
+        assertThat(customerRepository.findById(member.getId()).orElseThrow().getPoints()).isEqualTo(67);
     }
 
     // ---------------------------------------------------------------- helpers

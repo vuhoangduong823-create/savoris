@@ -46,11 +46,15 @@ class WebTakeawayTest extends IntegrationTestSupport {
     }
 
     @Test
-    void cashOrderWaitsOutsideTheKitchenUntilTheCashierTakesTheMoney() throws Exception {
-        String placed = order("CASH").andExpect(status().isCreated())
+    void cashWebTakeawayIsRejected_andTransferOrderWaitsOutsideKitchenUntilCashierConfirmsTransfer() throws Exception {
+        // CASH is no longer supported for online web takeaway
+        order("CASH").andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("PAYMENT_METHOD_NOT_SUPPORTED"));
+
+        String placed = order("BANK_TRANSFER").andExpect(status().isCreated())
             .andExpect(jsonPath("$.status").value("AWAITING_PAYMENT"))
             .andExpect(jsonPath("$.paid").value(false))
-            .andExpect(jsonPath("$.transferQrUrl").doesNotExist())
+            .andExpect(jsonPath("$.transferQrUrl").value(QR))
             .andReturn().getResponse().getContentAsString();
         String token = JsonPath.read(placed, "$.token");
 
@@ -62,13 +66,19 @@ class WebTakeawayTest extends IntegrationTestSupport {
         String orders = mockMvc.perform(get("/orders/branch/" + branch.getId()).with(as(cashier)))
             .andExpect(jsonPath("$[0].status").value("AWAITING_PAYMENT"))
             .andExpect(jsonPath("$[0].guestName").value("Lan"))
-            .andExpect(jsonPath("$[0].payMethod").value("CASH"))
+            .andExpect(jsonPath("$[0].payMethod").value("BANK_TRANSFER"))
             .andReturn().getResponse().getContentAsString();
         int orderId = JsonPath.read(orders, "$[0].id");
         int itemId = JsonPath.read(orders, "$[0].items[0].id");
+
+        // Cannot send unpaid web takeaway to kitchen via confirm endpoint or start cooking
+        mockMvc.perform(put("/orders/" + orderId + "/takeaway/confirm").with(as(cashier)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("ORDER_NOT_PAID"));
         mockMvc.perform(put("/kitchen/items/" + itemId + "/start").with(as(chef))).andExpect(status().is4xxClientError());
 
-        pay(cashier, orderId, 200000).andExpect(status().isCreated());
+        // Cashier confirms bank transfer payment -> auto-sends to kitchen
+        payTransfer(cashier, orderId).andExpect(status().isCreated());
 
         mockMvc.perform(get("/kitchen/branches/" + branch.getId() + "/queue").with(as(chef)))
             .andExpect(jsonPath("$", hasSize(1)));
@@ -111,13 +121,23 @@ class WebTakeawayTest extends IntegrationTestSupport {
             .andExpect(status().isCreated());
 
         setTransferQr("");
-        order("BANK_TRANSFER").andExpect(status().isBadRequest());
-        order("CASH").andExpect(status().isCreated());
+        order("BANK_TRANSFER").andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("PAYMENT_METHOD_NOT_SUPPORTED"));
+        order("CASH").andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("PAYMENT_METHOD_NOT_SUPPORTED"));
+        mockMvc.perform(get("/public/branches"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.id == " + branch.getId() + ")].acceptingTakeaway").value(false))
+            .andExpect(jsonPath("$[?(@.id == " + branch.getId() + ")].transferAvailable").value(false));
+        mockMvc.perform(post("/public/takeaway-orders/estimate").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"branchId\":" + branch.getId() + ",\"items\":[{\"menuItemId\":" + pho.getId() + ",\"quantity\":1}]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.canAccept").value(false));
     }
 
     @Test
     void cashierCanCancelAnOrderThatWasNeverPaid() throws Exception {
-        order("CASH").andExpect(status().isCreated());
+        order("BANK_TRANSFER").andExpect(status().isCreated());
         int orderId = JsonPath.read(mockMvc.perform(get("/orders/branch/" + branch.getId()).with(as(cashier)))
             .andReturn().getResponse().getContentAsString(), "$[0].id");
         mockMvc.perform(put("/orders/" + orderId + "/cancel").with(as(cashier)))
@@ -181,7 +201,7 @@ class WebTakeawayTest extends IntegrationTestSupport {
         mockMvc.perform(post("/public/takeaway-orders/" + claimedToken + "/transferred"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.transferClaimed").value(true));
-        String forgottenToken = JsonPath.read(order("CASH").andReturn().getResponse().getContentAsString(), "$.token");
+        String forgottenToken = JsonPath.read(order("BANK_TRANSFER").andReturn().getResponse().getContentAsString(), "$.token");
 
         // Both placed 31 minutes ago
         jdbcTemplate.update("update orders set opened_at = now() - interval '31 minutes' where public_token in (?, ?)", claimedToken, forgottenToken);
@@ -199,7 +219,7 @@ class WebTakeawayTest extends IntegrationTestSupport {
 
     @Test
     void guestsSubscribeToPushOnlyWithARealPushService() throws Exception {
-        String token = JsonPath.read(order("CASH").andReturn().getResponse().getContentAsString(), "$.token");
+        String token = JsonPath.read(order("BANK_TRANSFER").andReturn().getResponse().getContentAsString(), "$.token");
         mockMvc.perform(get("/public/push/public-key")).andExpect(jsonPath("$.publicKey").isString());
         mockMvc.perform(post("/public/takeaway-orders/" + token + "/push-subscriptions").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/abc\",\"keys\":{\"p256dh\":\"BNcR\",\"auth\":\"tBH\"}}"))
@@ -208,6 +228,100 @@ class WebTakeawayTest extends IntegrationTestSupport {
         mockMvc.perform(post("/public/takeaway-orders/" + token + "/push-subscriptions").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"endpoint\":\"http://127.0.0.1:8080/api/v1/orders\",\"keys\":{\"p256dh\":\"BNcR\",\"auth\":\"tBH\"}}"))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void dispatchedWebTakeawayCompletesWhenGuestConfirmsOrAutoCompletes() throws Exception {
+        // 1. Place two paid web takeaway orders and ready their dishes
+        String res1 = order("BANK_TRANSFER").andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String token1 = JsonPath.read(res1, "$.token");
+        Integer orderId1 = JsonPath.read(res1, "$.orderId");
+
+        String res2 = order("BANK_TRANSFER").andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String token2 = JsonPath.read(res2, "$.token");
+        Integer orderId2 = JsonPath.read(res2, "$.orderId");
+
+        // Confirm payment via cashier for both
+        ensureCashSessionOpen(cashier);
+        mockMvc.perform(post("/payments").with(as(cashier)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"orderId\":" + orderId1 + ",\"paymentMethod\":\"BANK_TRANSFER\"}"))
+            .andExpect(status().isCreated());
+        mockMvc.perform(post("/payments").with(as(cashier)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"orderId\":" + orderId2 + ",\"paymentMethod\":\"BANK_TRANSFER\"}"))
+            .andExpect(status().isCreated());
+
+        // Mark dishes ready in DB to simulate kitchen completion
+        jdbcTemplate.update("update order_items set status = 'READY' where order_id in (?, ?)", orderId1, orderId2);
+
+        // Guest cannot confirm receipt before cashier dispatches
+        mockMvc.perform(post("/public/takeaway-orders/" + token1 + "/confirm-received"))
+            .andExpect(status().isConflict());
+
+        // Cashier cannot complete WEB_TAKEAWAY directly via /takeaway/handover
+        mockMvc.perform(put("/orders/" + orderId1 + "/takeaway/handover").with(as(cashier)))
+            .andExpect(status().isConflict());
+
+        // Cashier dispatches both -> HANDED_OVER
+        mockMvc.perform(put("/orders/" + orderId1 + "/takeaway/dispatch").with(as(cashier)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("OPEN"))
+            .andExpect(jsonPath("$.takeawayStage").value("HANDED_OVER"))
+            .andExpect(jsonPath("$.handedOverAt").exists());
+        mockMvc.perform(put("/orders/" + orderId2 + "/takeaway/dispatch").with(as(cashier)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.takeawayStage").value("HANDED_OVER"));
+
+        // Cashier still cannot complete WEB_TAKEAWAY after dispatch -> only customer or 2h auto-complete can
+        mockMvc.perform(put("/orders/" + orderId1 + "/takeaway/handover").with(as(cashier)))
+            .andExpect(status().isConflict());
+
+        // Guest 1 clicks "Tôi đã nhận được hàng" -> COMPLETED
+        mockMvc.perform(post("/public/takeaway-orders/" + token1 + "/confirm-received"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.takeawayStage").value("COMPLETED"))
+            .andExpect(jsonPath("$.customerConfirmedAt").exists());
+
+        // Guest 2 forgets -> auto-completes after 120 minutes
+        jdbcTemplate.update("update orders set handed_over_at = now() - interval '125 minutes' where id = ?", orderId2);
+        int autoCompleted = orderService.autoCompleteHandedOverTakeaways(120);
+        org.assertj.core.api.Assertions.assertThat(autoCompleted).isGreaterThanOrEqualTo(1);
+
+        mockMvc.perform(get("/public/takeaway-orders/" + token2))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.takeawayStage").value("COMPLETED"));
+    }
+
+    @Test
+    void cashierConfirmsTransferEvenWhenGuestForgotToClickTransferred() throws Exception {
+        String created = order("BANK_TRANSFER").andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String token = JsonPath.read(created, "$.token");
+        Integer orderId = JsonPath.read(created, "$.orderId");
+
+        // Guest did NOT call /transferred -> still AWAITING_PAYMENT, transferClaimed=false
+        mockMvc.perform(get("/public/takeaway-orders/" + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("AWAITING_PAYMENT"))
+            .andExpect(jsonPath("$.takeawayStage").value("PENDING"))
+            .andExpect(jsonPath("$.paid").value(false))
+            .andExpect(jsonPath("$.transferClaimed").value(false));
+
+        // Cashier sees money arrived and confirms BANK_TRANSFER directly
+        ensureCashSessionOpen(cashier);
+        mockMvc.perform(post("/payments").with(as(cashier)).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"orderId\":" + orderId + ",\"paymentMethod\":\"BANK_TRANSFER\"}"))
+            .andExpect(status().isCreated());
+
+        // Customer tracking page immediately sees OPEN + PREPARING + paid=true, and KDS receives the dish
+        mockMvc.perform(get("/public/takeaway-orders/" + token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("OPEN"))
+            .andExpect(jsonPath("$.takeawayStage").value("PREPARING"))
+            .andExpect(jsonPath("$.paid").value(true));
+        mockMvc.perform(get("/kitchen/branches/" + branch.getId() + "/queue").with(as(chef)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(1)));
     }
 
     private ResultActions order(String payMethod) throws Exception {

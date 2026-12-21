@@ -238,7 +238,7 @@ export function CustomerSupport() {
           </Link>
 
           <div className="cs-topbar__links">
-            <Link to="/thuc-don" className="cs-topbar__link">Thực đơn</Link>
+            <Link to="/#chi-nhanh" className="cs-topbar__link">Chi nhánh</Link>
             <Link to="/dat-ban" className="cs-topbar__cta">Đặt bàn</Link>
           </div>
         </div>
@@ -417,7 +417,7 @@ export function CustomerSupport() {
                   <input
                     required
                     maxLength={100}
-                    placeholder="Ví dụ: Nguyễn Minh An"
+                    placeholder="Nhập họ và tên"
                     value={name}
                     onChange={e => setName(e.target.value)}
                   />
@@ -429,7 +429,7 @@ export function CustomerSupport() {
                     type="tel"
                     inputMode="tel"
                     maxLength={15}
-                    placeholder="Ví dụ: 0912345678"
+                    placeholder="Nhập số điện thoại"
                     value={phone}
                     onChange={e => setPhone(e.target.value)}
                   />

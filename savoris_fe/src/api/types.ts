@@ -312,6 +312,7 @@ export interface GuestMenuCategory {
 }
 
 export interface GuestOrderItem {
+  menuItemId?: number;
   itemName?: string;
   quantity?: number;
   amount?: number;
@@ -384,6 +385,8 @@ export interface KitchenTicketResponse {
   waitingMinutes?: number;
   cookingStartedAt?: string;
   voidReason?: string;
+  cancelReason?: string;
+  updatedAt?: string;
   voidRequestedAt?: string;
   awaitingPayment?: boolean;
   pickupAt?: string;
@@ -396,6 +399,7 @@ export type TakeawayStage =
   | 'PREPARING'
   | 'PACKING'
   | 'READY_FOR_PICKUP'
+  | 'HANDED_OVER'
   | 'COMPLETED'
   | 'CANCELLED'
   | 'REJECTED';
@@ -452,6 +456,9 @@ export interface OrderItemResponse {
   notes?: string;
   cancelReason?: string;
   voidReason?: string;
+  voidDecision?: 'APPROVED' | 'REJECTED' | string;
+  voidRejectReason?: string;
+  voidDecidedAt?: string;
   readyAt?: string;
   station?: 'KITCHEN' | 'BAR';
   needsKitchen?: boolean;
@@ -470,6 +477,7 @@ export interface OrderResponse {
   notes?: string;
   subtotal?: number;
   promotionId?: number;
+  promotionCode?: string;
   discountAmount?: number;
   pointsUsed?: number;
   pointsDiscount?: number;
@@ -505,6 +513,9 @@ export interface OrderResponse {
   packedByName?: string;
   packedAt?: string;
   readyForPickupAt?: string;
+  handedOverBy?: number;
+  handedOverAt?: string;
+  customerConfirmedAt?: string;
   handledByName?: string;
   branchCode?: string;
   branchName?: string;
@@ -695,8 +706,9 @@ export interface ReservationResponse {
   tableId?: number;
   reservationDate?: string;
   numberOfGuests?: number;
-  status?: 'PENDING' | 'CONFIRMED' | 'SEATED' | 'CANCELLED' | 'NO_SHOW';
+  status?: 'PENDING' | 'CONFIRMED' | 'CHECKED_IN' | 'SEATED' | 'COMPLETED' | 'CANCELLED' | 'REJECTED' | 'NO_SHOW' | 'EXPIRED';
   notes?: string;
+  statusReason?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -891,6 +903,10 @@ export interface WebTakeawayResponse {
   bankAccount?: BankAccount;
   autoConfirm?: boolean;
   canCancel?: boolean;
+  paymentExpiresAt?: string;
+  handedOverAt?: string;
+  customerConfirmedAt?: string;
+  autoCompleteAt?: string;
 }
 
 export interface TakeawayEstimateResponse {

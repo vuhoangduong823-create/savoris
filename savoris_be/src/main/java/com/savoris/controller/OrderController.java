@@ -80,7 +80,8 @@ public class OrderController {
 
     @PutMapping("/{orderId}/takeaway/confirm")
     @PreAuthorize("hasAnyAuthority('TAKEAWAY_MANAGE','ORDER_TAKE','PAYMENT_TAKE')")
-    @Operation(summary = "Tiếp nhận & xác nhận đơn mang về", description = "Chuyển đơn mang về từ Chờ xác nhận sang Đã xác nhận và gửi món xuống bếp/bar")
+    @Operation(summary = "Tiếp nhận & xác nhận đơn mang về",
+        description = "Đơn mang về trực tuyến chưa thanh toán phải được xác nhận chuyển khoản (POST /payments với BANK_TRANSFER hoặc SePay webhook) trước khi gửi bếp")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<OrderResponse> confirmTakeaway(@CurrentUser Integer staffId, @PathVariable Integer orderId) {
         return ResponseEntity.ok(orderService.confirmTakeaway(staffId, orderId));
@@ -112,6 +113,14 @@ public class OrderController {
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<OrderResponse> readyTakeaway(@CurrentUser Integer staffId, @PathVariable Integer orderId) {
         return ResponseEntity.ok(orderService.markTakeawayReadyForPickup(staffId, orderId));
+    }
+
+    @PutMapping("/{orderId}/takeaway/dispatch")
+    @PreAuthorize(Can.TAKEAWAY_FULFILL)
+    @Operation(summary = "Bàn giao đơn mang về (chờ khách xác nhận)", description = "Đánh dấu HANDED_OVER khi quán bàn giao món cho shipper/khách; đơn chuyển COMPLETED khi khách xác nhận hoặc tự động sau thời hạn cấu hình")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<OrderResponse> dispatchTakeaway(@CurrentUser Integer staffId, @PathVariable Integer orderId) {
+        return ResponseEntity.ok(orderService.dispatchTakeaway(staffId, orderId));
     }
 
     @PutMapping("/{orderId}/takeaway/handover")
@@ -185,7 +194,7 @@ public class OrderController {
     @PutMapping("/{orderId}/items/{itemId}/cancel")
     @PreAuthorize(Can.ORDER_TAKE)
     @Operation(summary = "Huỷ một món",
-        description = "Chỉ món làm sẵn chưa đưa ra (chưa gửi bếp). Món đã gửi bếp/bar: dùng yêu cầu hủy để quản lý duyệt")
+        description = "Huỷ trực tiếp món làm sẵn hoặc món bếp/bar chưa phục vụ (chưa thanh toán) không cần quản lý duyệt")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<OrderResponse> cancelItem(@CurrentUser Integer staffId, @PathVariable Integer orderId,
                                                     @PathVariable Integer itemId,
@@ -221,6 +230,27 @@ public class OrderController {
     public ResponseEntity<OrderResponse> promotion(@CurrentUser Integer staffId, @PathVariable Integer orderId,
                                                    @Valid @RequestBody PromotionCodeRequest request) {
         return ResponseEntity.ok(orderService.applyPromotionCode(staffId, orderId, request.code()));
+    }
+
+    @DeleteMapping("/{orderId}/promotion")
+    @PreAuthorize(Can.DISCOUNT_APPLY)
+    @Operation(summary = "Gỡ mã giảm giá khỏi đơn hàng đang mở")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<OrderResponse> removePromotion(@CurrentUser Integer staffId, @PathVariable Integer orderId) {
+        return ResponseEntity.ok(orderService.removePromotionCode(staffId, orderId));
+    }
+
+    public record ApplyLoyaltyRequest(Integer customerId, @jakarta.validation.constraints.Min(0) Integer pointsToUse) {
+    }
+
+    @PutMapping("/{orderId}/loyalty")
+    @PreAuthorize("hasAnyAuthority('PAYMENT_TAKE','ORDER_TAKE','DISCOUNT_APPLY')")
+    @Operation(summary = "Gắn hội viên & đổi điểm thưởng trên đơn đang mở",
+        description = "Cập nhật hội viên và/hoặc số điểm đổi trực tiếp trên đơn OPEN chưa thanh toán, tự tính lại tổng tiền và VAT")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<OrderResponse> applyLoyalty(@CurrentUser Integer staffId, @PathVariable Integer orderId,
+                                                      @Valid @RequestBody ApplyLoyaltyRequest request) {
+        return ResponseEntity.ok(orderService.applyLoyalty(staffId, orderId, request.customerId(), request.pointsToUse()));
     }
 
     @PutMapping("/{orderId}/move-table")

@@ -436,6 +436,31 @@ class BranchManagerAuditBusinessLogicTest extends IntegrationTestSupport {
         assertThat(JsonPath.<List<String>>read(overview, "$.alerts[*].type")).doesNotContain("MANAGER_INACTIVE");
     }
 
+    @Test
+    void auditLogActors_onlyIncludesOwnerAndBranchManagerWithinScope() throws Exception {
+        StaffEntity kitchenA = createStaff(StaffRole.KITCHEN, branchA);
+        StaffEntity cashierB = createStaff(StaffRole.CASHIER, branchB);
+
+        // Chain owner without branch filter sees only OWNER and BRANCH_MANAGER accounts
+        String allActors = mockMvc.perform(get("/audit-logs/actors").with(as(owner)))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<Integer>>read(allActors, "$[*].id"))
+            .contains(owner.getId(), managerA.getId(), managerB.getId())
+            .doesNotContain(cashierA.getId(), kitchenA.getId(), cashierB.getId());
+        assertThat(JsonPath.<List<String>>read(allActors, "$[*].role"))
+            .contains("OWNER", "BRANCH_MANAGER")
+            .doesNotContain("CASHIER", "KITCHEN");
+
+        // Branch A manager sees only OWNER and branch A's BRANCH_MANAGER
+        String branchAActors = mockMvc.perform(get("/audit-logs/actors").with(as(managerA)))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<Integer>>read(branchAActors, "$[*].id"))
+            .contains(owner.getId(), managerA.getId())
+            .doesNotContain(managerB.getId(), cashierA.getId(), kitchenA.getId(), cashierB.getId());
+    }
+
     private int table(BranchEntity b, int number, int cap) {
         DiningTableEntity dt = new DiningTableEntity();
         dt.setAreaId(areaRepository.findByBranchIdOrderByName(b.getId()).get(0).getId());

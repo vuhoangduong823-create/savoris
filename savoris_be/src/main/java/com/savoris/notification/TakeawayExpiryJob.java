@@ -13,11 +13,15 @@ public class TakeawayExpiryJob {
 
     private final OrderService orderService;
 
-    @Value("${savoris.takeaway.payment-timeout-minutes:30}")
+    @Value("${savoris.takeaway.payment-timeout-minutes:15}")
     private int timeoutMinutes;
+
+    @Value("${savoris.takeaway.auto-complete-minutes:120}")
+    private int autoCompleteMinutes;
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
     public void cancelUnpaid() {
         orderService.cancelExpiredWebTakeaways(timeoutMinutes);
+        orderService.autoCompleteHandedOverTakeaways(autoCompleteMinutes);
     }
 }

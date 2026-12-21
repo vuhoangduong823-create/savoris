@@ -5,13 +5,13 @@ import { ApiError, get } from '../api/client'
 import type { OverviewResponse } from '../api/admin-types'
 import { useAuth } from '../auth'
 import { ErrorNotice } from '../components/Feedback'
-import { BRANCH_STATUS_LABEL, isOwner } from '../lib/access'
+import { BRANCH_STATUS_LABEL, isOwner, portalPath } from '../lib/access'
 import { PageHeading, clock, useLiveBranch, useLiveChainOrders, vnd } from './shared'
 
 const KITCHEN_LABEL: Record<string, string> = { NORMAL: 'Bình thường', BUSY: 'Tải cao', OVERLOADED: 'Quá tải' }
 
 export function OverviewPage() {
-  const { branchId, chainWide, can, branches } = useAuth()
+  const { branchId, chainWide, can, branches, role } = useAuth()
   const navigate = useNavigate()
   const owner = isOwner(can)
   const [data, setData] = useState<OverviewResponse | null>(null)
@@ -43,7 +43,7 @@ export function OverviewPage() {
   const completedToday = data ? data.branches.reduce((sum, b) => sum + b.completedToday, 0) : 0
   const tablesInUse = data ? data.branches.reduce((sum, b) => sum + b.tablesInUse, 0) : 0
   const tablesTotal = data ? data.branches.reduce((sum, b) => sum + b.tablesTotal, 0) : 0
-  const openBranch = (id: number) => navigate(owner ? `/admin/branches/${id}` : '/admin/floor')
+  const openBranch = (id: number) => navigate(owner ? `/admin/branches/${id}` : portalPath('/floor', role))
 
   return <div className="ap-page ap-overview">
     <PageHeading
@@ -149,7 +149,6 @@ export function OverviewPage() {
                 <th>Bàn dùng/tổng</th>
                 <th>Đặt bàn</th>
                 <th>Tải bếp</th>
-                <th>Chờ duyệt</th>
                 <th />
               </tr>
             </thead>
@@ -165,20 +164,9 @@ export function OverviewPage() {
                   <i><b style={{ width: `${Math.min(100, Math.max(0, b.kitchenLoadPercent))}%` }} /></i>
                   <span>{b.kitchenLoadPercent}% · {KITCHEN_LABEL[b.kitchenStatus]}</span>
                 </div></td>
-                <td>{(() => {
-                  const refunds = b.refundRequests ?? 0
-                  const parts = [
-                    b.voidRequests ? `${b.voidRequests} hủy món` : '',
-                    b.discountRequests ? `${b.discountRequests} giảm giá` : '',
-                    refunds ? `${refunds} hoàn tiền` : '',
-                  ].filter(Boolean)
-                  return parts.length > 0
-                    ? <span className="ap-status pending">{parts.join(' · ')}</span>
-                    : <span className="ad-muted">—</span>
-                })()}</td>
                 <td className="ad-row-go"><ChevronRight size={16} aria-hidden="true" /></td>
               </tr>)}
-              {data.branches.length === 0 && <tr><td colSpan={9} className="ap-branch-empty">Chưa có chi nhánh trong phạm vi đang chọn.</td></tr>}
+              {data.branches.length === 0 && <tr><td colSpan={8} className="ap-branch-empty">Chưa có chi nhánh trong phạm vi đang chọn.</td></tr>}
             </tbody>
           </table>
         </div>
